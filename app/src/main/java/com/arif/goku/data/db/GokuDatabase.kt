@@ -64,9 +64,10 @@ interface ChatHistoryDao {
         ChatHistoryEntity::class,
         HabitEventEntity::class,
         CallSummaryEntity::class,
-        SkillEntity::class
+        SkillEntity::class,
+        PersonaEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class GokuDatabase : RoomDatabase() {
@@ -75,6 +76,7 @@ abstract class GokuDatabase : RoomDatabase() {
     abstract fun habitDao(): HabitDao
     abstract fun callSummaryDao(): CallSummaryDao
     abstract fun skillDao(): SkillDao
+    abstract fun personaDao(): PersonaDao
 
     companion object {
         private const val DB_NAME = "goku_memory_vault.db"
@@ -158,6 +160,34 @@ abstract class GokuDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Phase 8 non-destructive migration preserving all memories, chat history, habits,
+         * call summaries, and skills while adding the `personas` table.
+         */
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `personas` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `roleTitle` TEXT NOT NULL,
+                        `userCallName` TEXT NOT NULL,
+                        `languageStyle` TEXT NOT NULL,
+                        `toneTraits` TEXT NOT NULL,
+                        `systemRules` TEXT NOT NULL,
+                        `voicePitch` REAL NOT NULL,
+                        `voiceSpeed` REAL NOT NULL,
+                        `isPreset` INTEGER NOT NULL,
+                        `isActive` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: GokuDatabase? = null
 
@@ -168,7 +198,7 @@ abstract class GokuDatabase : RoomDatabase() {
                     GokuDatabase::class.java,
                     DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

@@ -278,9 +278,13 @@ class Phase7SkillsDreamBackupTest {
             sqlite.close()
         }
 
-        // 2. Migrate v2 -> v3 with MIGRATION_2_3
+        // 2. Migrate v2 -> v4 with MIGRATION_2_3 + MIGRATION_3_4
         val db = Room.databaseBuilder(context, GokuDatabase::class.java, dbFileName)
-            .addMigrations(GokuDatabase.MIGRATION_1_2, GokuDatabase.MIGRATION_2_3)
+            .addMigrations(
+                GokuDatabase.MIGRATION_1_2,
+                GokuDatabase.MIGRATION_2_3,
+                GokuDatabase.MIGRATION_3_4
+            )
             .allowMainThreadQueries()
             .build()
 

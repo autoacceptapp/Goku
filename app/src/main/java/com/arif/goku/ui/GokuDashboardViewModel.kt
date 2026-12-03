@@ -39,7 +39,11 @@ import com.arif.goku.data.db.HabitActionType
 import com.arif.goku.data.db.MemoryCategory
 import com.arif.goku.data.db.MemoryEntity
 import com.arif.goku.data.db.MemoryManager
+import com.arif.goku.data.db.PersonaEntity
+import com.arif.goku.data.db.PersonaManager
+import com.arif.goku.data.db.PersonaPresets
 import com.arif.goku.data.db.SkillEntity
+import com.arif.goku.persona.PersonaPromptBuilder
 import com.arif.goku.dev.GitHubBuildReport
 import com.arif.goku.dev.GokuDevManager
 import com.arif.goku.habits.HabitPredictor
@@ -127,6 +131,7 @@ data class ChatMessage(
 
 enum class SettingsTab {
     BRAIN,
+    PERSONA,
     SKILLS_BACKUP,
     PILOT_QUEUE,
     CALLS_HABITS,
@@ -173,11 +178,15 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         memoryDao = gokuDatabase.memoryDao(),
         chatHistoryDao = gokuDatabase.chatHistoryDao()
     )
+    val personaManager = PersonaManager(
+        personaDao = gokuDatabase.personaDao(),
+        securePrefs = securePrefs
+    )
     val offlineLlmEngine = OfflineLlmEngine(appContext)
     val geminiClient = GeminiChatClient(appContext, securePrefs)
     val localAdbManager = LocalAdbManager(appContext, securePrefs)
     val devManager = GokuDevManager(appContext, securePrefs, localAdbManager)
-    val brainRouter = BrainRouter(geminiClient, offlineLlmEngine, memoryManager)
+    val brainRouter = BrainRouter(geminiClient, offlineLlmEngine, memoryManager, personaManager)
     val contextBrain = ContextBrain(appContext)
     val powerTools = SystemPowerTools(appContext, localAdbManager)
     val smartContextManager = SmartContextManager(appContext, securePrefs)
@@ -225,6 +234,16 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = emptyList()
+    )
+    val personas: StateFlow<List<PersonaEntity>> = personaManager.allPersonas.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = PersonaPresets.builtInPresets()
+    )
+    val activePersona: StateFlow<PersonaEntity> = personaManager.activePersonaFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = PersonaPresets.DEFAULT_JARVIS
     )
     val offlineLlmState: StateFlow<OfflineLlmState> = offlineLlmEngine.state
     val latestGitHubBuild: StateFlow<GitHubBuildReport?> = devManager.latestBuild
@@ -355,6 +374,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         observePhase5Bridges()
         observePhase6Bridges()
         observePhase7Bridges()
+        observePhase8Personas()
         restorePersistedChatHistory()
         refreshSystemStatuses()
         if (securePrefs.isWakeWordEnabled() && hasPermission(Manifest.permission.RECORD_AUDIO)) {
@@ -363,6 +383,29 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         if (securePrefs.isDreamModeEnabled()) {
             DreamModeScheduler.scheduleOvernight(appContext)
         }
+    }
+
+    private fun observePhase8Personas() {
+        viewModelScope.launch {
+            val active = personaManager.getActivePersonaSafe()
+            syncVoiceProfile(active)
+        }
+        viewModelScope.launch {
+            activePersona.collect { persona ->
+                syncVoiceProfile(persona)
+            }
+        }
+    }
+
+    private fun syncVoiceProfile(persona: PersonaEntity = activePersona.value) {
+        val smartCtx = smartContextManager.state.value
+        val effectiveSpeed = (persona.voiceSpeed * smartCtx.recommendedSpeechRate).coerceIn(0.6f, 1.5f)
+        val effectivePitch = persona.voicePitch.coerceIn(0.6f, 1.5f)
+        voiceManager.setAudioProfile(
+            volume = smartCtx.recommendedTtsVolume,
+            speechRate = effectiveSpeed,
+            voicePitch = effectivePitch
+        )
     }
 
     private fun restorePersistedChatHistory() {
@@ -579,7 +622,9 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
                 when (cmd) {
                     OverlayCommand.EMERGENCY_STOP -> triggerEmergencyStop("Floating Orb STOP button tapped")
                     OverlayCommand.TAP_ORB -> {
-                        if (_uiState.value.hasMicPermission) {
+                        if (_uiState.value.hasMicPermission &&
+                            voiceStatus.value.engineState == VoiceEngineState.IDLE
+                        ) {
                             voiceManager.startListening(isContinuousWindow = false)
                         }
                     }
@@ -612,9 +657,10 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val batteryUnrestricted = pm?.isIgnoringBatteryOptimizations(appContext.packageName) == true
 
-        val lowBatteryHindiAlert = smartContextManager.refresh()
+        val currentPersona = activePersona.value
+        val lowBatteryHindiAlert = smartContextManager.refresh(currentPersona)
         val smartCtx = smartContextManager.state.value
-        voiceManager.setAudioProfile(smartCtx.recommendedTtsVolume, smartCtx.recommendedSpeechRate)
+        syncVoiceProfile(currentPersona)
         if (smartCtx.isLowBatteryMode) {
             localAdbManager.stopMdnsDiscovery()
         } else {
@@ -669,6 +715,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun onAppBackgrounded() {
+        WakeWordBridge.setAppInForeground(false)
         val current = voiceStatus.value.engineState
         if (current == VoiceEngineState.LISTENING ||
             current == VoiceEngineState.CONTINUOUS_LISTENING
@@ -875,9 +922,10 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
 
     private fun routeThroughHybridBrain(userText: String, speakReply: Boolean) {
         activeChatJob?.cancel()
-        smartContextManager.refresh()
+        val currentPersona = activePersona.value
+        smartContextManager.refresh(currentPersona)
         val smartCtx = smartContextManager.state.value
-        voiceManager.setAudioProfile(smartCtx.recommendedTtsVolume, smartCtx.recommendedSpeechRate)
+        syncVoiceProfile(currentPersona)
 
         _uiState.update {
             it.copy(
@@ -899,7 +947,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
             val routeResult = brainRouter.route(
                 userInput = userText,
                 liveContext = snapshot,
-                smartContextDirective = smartCtx.toGeminiStyleDirective()
+                smartContextDirective = smartCtx.toGeminiStyleDirective(personaManager.getActivePersonaSafe())
             )
 
             _uiState.update {
@@ -930,7 +978,11 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
                         )
                         voiceManager.speakHindi(confirmation.hindiVoicePrompt, reopenMicAfterSpeaking = true)
                     } else {
-                        executeStructuredAction(action, speakResult = true)
+                        executeStructuredAction(
+                            action = action,
+                            speakResult = true,
+                            introReplyHindi = routeResult.introReplyHindi
+                        )
                     }
                 }
 
@@ -979,7 +1031,11 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private fun executeStructuredAction(action: GokuAction, speakResult: Boolean) {
+    private fun executeStructuredAction(
+        action: GokuAction,
+        speakResult: Boolean,
+        introReplyHindi: String = ""
+    ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isExecutingAction = true) }
             val result = actionExecutor.execute(action)
@@ -991,8 +1047,13 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
                 isAlert = !result.success
             )
             if (speakResult || !result.success) {
-                appendMessage(ChatSender.GOKU, result.spokenReplyHindi, isAlert = !result.success)
-                voiceManager.speakHindi(result.spokenReplyHindi, reopenMicAfterSpeaking = true)
+                val replyText = if (result.success && introReplyHindi.isNotBlank()) {
+                    "$introReplyHindi ${result.spokenReplyHindi}"
+                } else {
+                    result.spokenReplyHindi
+                }
+                appendMessage(ChatSender.GOKU, replyText, isAlert = !result.success)
+                voiceManager.speakHindi(replyText, reopenMicAfterSpeaking = true)
             }
         }
     }
@@ -1087,9 +1148,8 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
 
     fun toggleShortFastReply(enabled: Boolean) {
         securePrefs.setShortFastReplyMode(enabled)
-        smartContextManager.refresh()
-        val ctx = smartContextManager.state.value
-        voiceManager.setAudioProfile(ctx.recommendedTtsVolume, ctx.recommendedSpeechRate)
+        smartContextManager.refresh(activePersona.value)
+        syncVoiceProfile()
         showBanner(
             if (enabled) "Short / Fast Reply Mode ON (1-line driving answers)."
             else "Short / Fast Reply Mode OFF."
@@ -1152,10 +1212,106 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun testHindiVoice() {
-        voiceManager.speakHindi(
-            "Namaste! Main Goku Phase 2 Dual-Engine hoon. Hindi voice aur control ready hai.",
+        val current = activePersona.value
+        voiceManager.speakWithVoiceProfile(
+            text = PersonaPromptBuilder.buildVoiceTestLine(current),
+            pitch = current.voicePitch,
+            speed = current.voiceSpeed,
             reopenMicAfterSpeaking = false
         )
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 8: Character + Custom Persona Engine Actions
+    // -------------------------------------------------------------------------
+
+    fun selectPersona(id: String) {
+        viewModelScope.launch {
+            val selected = personaManager.selectPersona(id)
+            syncVoiceProfile(selected)
+            showBanner("${selected.name} active! Ab aapko '${selected.userCallName}' kehkar baat karega.")
+        }
+    }
+
+    fun updatePersonaQuickTuning(
+        id: String,
+        userCallName: String,
+        pitch: Float,
+        speed: Float
+    ) {
+        viewModelScope.launch {
+            val updated = personaManager.updateQuickVoiceAndCallName(id, userCallName, pitch, speed)
+            if (updated != null) {
+                syncVoiceProfile(updated)
+                showBanner("${updated.name} updated: '${updated.userCallName}', Pitch ${String.format(Locale.US, "%.2f", updated.voicePitch)}x")
+            }
+        }
+    }
+
+    fun saveCustomOrEditedPersona(
+        id: String?,
+        name: String,
+        roleTitle: String,
+        userCallName: String,
+        languageStyle: String,
+        toneTraits: String,
+        systemRules: String,
+        voicePitch: Float,
+        voiceSpeed: Float
+    ) {
+        viewModelScope.launch {
+            val res = personaManager.saveOrUpdatePersona(
+                id = id,
+                name = name,
+                roleTitle = roleTitle,
+                userCallName = userCallName,
+                languageStyle = languageStyle,
+                toneTraits = toneTraits,
+                systemRules = systemRules,
+                voicePitch = voicePitch,
+                voiceSpeed = voiceSpeed,
+                activateNow = true
+            )
+            res.onSuccess { saved ->
+                syncVoiceProfile(saved)
+                showBanner("Character '${saved.name}' saved & activated!")
+            }.onFailure { err ->
+                showBanner(err.message ?: "Character save nahi ho paya.")
+            }
+        }
+    }
+
+    fun deleteCustomPersona(id: String) {
+        viewModelScope.launch {
+            val res = personaManager.deleteCustomPersona(id)
+            res.onSuccess { nextActive ->
+                syncVoiceProfile(nextActive)
+                showBanner("Custom character delete ho gaya. Active: ${nextActive.name}.")
+            }.onFailure { err ->
+                showBanner(err.message ?: "Character delete nahi ho paya.")
+            }
+        }
+    }
+
+    fun resetPresetPersona(id: String) {
+        viewModelScope.launch {
+            val restored = personaManager.resetPresetToDefaults(id)
+            if (restored != null) {
+                if (restored.isActive) syncVoiceProfile(restored)
+                showBanner("${restored.name} default settings par reset ho gaya.")
+            }
+        }
+    }
+
+    fun testPersonaVoice(persona: PersonaEntity, pitch: Float = persona.voicePitch, speed: Float = persona.voiceSpeed) {
+        val sampleLine = PersonaPromptBuilder.buildVoiceTestLine(persona)
+        voiceManager.speakWithVoiceProfile(
+            text = sampleLine,
+            pitch = pitch,
+            speed = speed,
+            reopenMicAfterSpeaking = false
+        )
+        showBanner("Testing ${persona.name} (Pitch ${String.format(Locale.US, "%.2f", pitch)}x, Speed ${String.format(Locale.US, "%.2f", speed)}x)…")
     }
 
     fun probeLocalAdb() {

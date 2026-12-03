@@ -115,9 +115,13 @@ class Phase6SmartCallAndHabitTest {
             sqlite.close()
         }
 
-        // 2. Open with Room v3 + MIGRATION_1_2 + MIGRATION_2_3 (Room strictly validates full schema & indices!)
+        // 2. Open with Room v4 + MIGRATION_1_2 + MIGRATION_2_3 + MIGRATION_3_4 (Room strictly validates full schema & indices!)
         val migratedDb = Room.databaseBuilder(context, GokuDatabase::class.java, dbFileName)
-            .addMigrations(GokuDatabase.MIGRATION_1_2, GokuDatabase.MIGRATION_2_3)
+            .addMigrations(
+                GokuDatabase.MIGRATION_1_2,
+                GokuDatabase.MIGRATION_2_3,
+                GokuDatabase.MIGRATION_3_4
+            )
             .allowMainThreadQueries()
             .build()
 

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -54,6 +55,7 @@ class GokuVoiceManager(
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionGeneration = AtomicInteger(0)
+    private val startListenLock = Any()
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
@@ -62,6 +64,11 @@ class GokuVoiceManager(
     private var isDestroyed = false
     private var currentTtsVolume: Float = 1.0f
     private var currentSpeechRate: Float = 1.0f
+    private var currentVoicePitch: Float = 1.0f
+    @Volatile
+    private var isStartingListening = false
+    @Volatile
+    private var lastStartListeningElapsedMs = 0L
     @Volatile
     private var pendingUtteranceCallback: Pair<Int, () -> Unit>? = null
 
@@ -90,7 +97,8 @@ class GokuVoiceManager(
                     } else {
                         "Hindi (hi-IN) TTS voice pack not installed on device; using default engine fallback."
                     }
-                    tts.setSpeechRate(1.0f)
+                    tts.setSpeechRate(currentSpeechRate)
+                    tts.setPitch(currentVoicePitch)
                     tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
                             _status.value = _status.value.copy(
@@ -140,21 +148,27 @@ class GokuVoiceManager(
     }
 
     fun setSpeechRate(rate: Float) {
-        currentSpeechRate = rate.coerceIn(0.6f, 1.6f)
+        currentSpeechRate = rate.coerceIn(0.6f, 1.5f)
         mainHandler.post {
             textToSpeech?.setSpeechRate(currentSpeechRate)
         }
     }
 
     /**
-     * Phase 3 Smart Context audio profile: adjusts TTS volume (soft at Night/DND) and speech rate
-     * without mutating the phone's global media volume.
+     * Phase 3 + Phase 8 Smart Context & Persona audio profile: adjusts TTS volume (soft at Night/DND),
+     * speech rate, and voice pitch without mutating the phone's global media volume.
      */
-    fun setAudioProfile(volume: Float, speechRate: Float) {
+    fun setAudioProfile(
+        volume: Float,
+        speechRate: Float,
+        voicePitch: Float = currentVoicePitch
+    ) {
         currentTtsVolume = volume.coerceIn(0.2f, 1.0f)
-        currentSpeechRate = speechRate.coerceIn(0.65f, 1.45f)
+        currentSpeechRate = speechRate.coerceIn(0.6f, 1.5f)
+        currentVoicePitch = voicePitch.coerceIn(0.6f, 1.5f)
         mainHandler.post {
             textToSpeech?.setSpeechRate(currentSpeechRate)
+            textToSpeech?.setPitch(currentVoicePitch)
         }
     }
 
@@ -168,6 +182,25 @@ class GokuVoiceManager(
     }
 
     /**
+     * Phase 8 Persona Studio Test Voice: speaks a sample line using explicit pitch & speed
+     * so the user hears the character preview immediately.
+     */
+    fun speakWithVoiceProfile(
+        text: String,
+        pitch: Float,
+        speed: Float,
+        reopenMicAfterSpeaking: Boolean = false
+    ) {
+        speakHindiInternal(
+            text = text,
+            reopenMicAfterSpeaking = reopenMicAfterSpeaking,
+            onDoneCallback = null,
+            overridePitch = pitch.coerceIn(0.6f, 1.5f),
+            overrideSpeed = speed.coerceIn(0.6f, 1.5f)
+        )
+    }
+
+    /**
      * Phase 6 Smart Call hook: speaks Hindi greeting on speakerphone and invokes [onFinished]
      * as soon as TTS finishes (so SmartCallManager can start listening for the caller's message).
      */
@@ -178,7 +211,9 @@ class GokuVoiceManager(
     private fun speakHindiInternal(
         text: String,
         reopenMicAfterSpeaking: Boolean,
-        onDoneCallback: (() -> Unit)?
+        onDoneCallback: (() -> Unit)?,
+        overridePitch: Float? = null,
+        overrideSpeed: Float? = null
     ) {
         val cleaned = text.trim()
         if (cleaned.isEmpty() || isDestroyed) {
@@ -202,9 +237,10 @@ class GokuVoiceManager(
                 cb?.invoke()
                 return@post
             }
-            // Enforce Hindi locale & Smart Context volume/rate before speaking
+            // Enforce Hindi locale & Smart Context / Persona pitch + volume/rate before speaking
             tts.language = HINDI_LOCALE
-            tts.setSpeechRate(currentSpeechRate)
+            tts.setPitch((overridePitch ?: currentVoicePitch).coerceIn(0.6f, 1.5f))
+            tts.setSpeechRate((overrideSpeed ?: currentSpeechRate).coerceIn(0.6f, 1.5f))
             val params = Bundle().apply {
                 putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, currentTtsVolume)
             }
@@ -221,10 +257,23 @@ class GokuVoiceManager(
     }
 
     fun startListening(isContinuousWindow: Boolean = false) {
-        if (isDestroyed) return
+        synchronized(startListenLock) {
+            if (isDestroyed) return
+            if (isStartingListening || _status.value.engineState != VoiceEngineState.IDLE) return
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (lastStartListeningElapsedMs > 0L &&
+                (nowElapsed - lastStartListeningElapsedMs) < START_LISTEN_DEBOUNCE_MS
+            ) {
+                return
+            }
+            lastStartListeningElapsedMs = nowElapsed
+            isStartingListening = true
+        }
+
         val available = SpeechRecognizer.isRecognitionAvailable(appContext)
         _status.value = _status.value.copy(isSpeechRecognizerAvailable = available)
         if (!available) {
+            isStartingListening = false
             onVoiceError("Speech recognition service device par available nahi hai. Neeche text input use karein.")
             return
         }
@@ -234,6 +283,10 @@ class GokuVoiceManager(
         speechDetectedInCurrentTurn = false
 
         mainHandler.post {
+            if (isDestroyed || sessionGeneration.get() != gen) {
+                isStartingListening = false
+                return@post
+            }
             WakeWordBridge.setCapturePaused(true)
             textToSpeech?.stop()
             stopRecognizerInternal()
@@ -269,6 +322,7 @@ class GokuVoiceManager(
                     audioLevel = 0.15f,
                     continuousSecondsLeft = if (isContinuousWindow) CONTINUOUS_WINDOW_SECONDS else 0
                 )
+                isStartingListening = false
 
                 recognizer.startListening(intent)
 
@@ -276,6 +330,8 @@ class GokuVoiceManager(
                     startContinuousWindowCountdown(gen)
                 }
             } catch (_: Exception) {
+                isStartingListening = false
+                WakeWordBridge.setCapturePaused(false)
                 _status.value = _status.value.copy(
                     engineState = VoiceEngineState.IDLE,
                     audioLevel = 0f,
@@ -287,6 +343,7 @@ class GokuVoiceManager(
     }
 
     fun stopListening() {
+        isStartingListening = false
         sessionGeneration.incrementAndGet()
         cancelContinuousTimer()
         mainHandler.post {
@@ -307,6 +364,7 @@ class GokuVoiceManager(
      * Immediately halts TextToSpeech, SpeechRecognizer, and any active Continuous Listening timer.
      */
     fun emergencyStop() {
+        isStartingListening = false
         sessionGeneration.incrementAndGet()
         pendingUtteranceCallback = null
         cancelContinuousTimer()
@@ -360,6 +418,12 @@ class GokuVoiceManager(
         }
 
         if (allowContinuous && isContinuousModeEnabled()) {
+            // Transition out of SPEAKING before opening the 6s continuous window so IDLE guard passes
+            _status.value = _status.value.copy(
+                engineState = VoiceEngineState.IDLE,
+                audioLevel = 0f,
+                continuousSecondsLeft = 0
+            )
             // Brief 280ms acoustic guard so mic doesn't pick up trailing speaker echo
             scope.launch {
                 delay(280L)
@@ -521,6 +585,7 @@ class GokuVoiceManager(
     companion object {
         val HINDI_LOCALE: Locale = Locale("hi", "IN")
         private const val HINDI_LOCALE_TAG = "hi-IN"
+        private const val START_LISTEN_DEBOUNCE_MS = 300L
         const val CONTINUOUS_WINDOW_SECONDS = 6
     }
 }

@@ -6,6 +6,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import com.arif.goku.data.SecurePrefs
+import com.arif.goku.data.db.PersonaEntity
+import com.arif.goku.data.db.PersonaPresets
+import com.arif.goku.persona.PersonaPromptBuilder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,7 +28,7 @@ data class SmartContextState(
     val dimVisualsForNight: Boolean = false,
     val activeProfileBadge: String = "NORMAL"
 ) {
-    fun toGeminiStyleDirective(): String {
+    fun toGeminiStyleDirective(activePersona: PersonaEntity? = null): String {
         val rules = mutableListOf<String>()
         if (isShortFastReplyMode) {
             rules.add("ULTRA-SHORT FAST REPLY MODE ON: Answer in max 1 crisp sentence (under 14 words).")
@@ -35,6 +38,9 @@ data class SmartContextState(
         }
         if (isLowBatteryMode) {
             rules.add("LOW BATTERY (<15%): Keep responses concise to save power.")
+        }
+        if (activePersona != null) {
+            rules.add("PERSONA VOICE: ${activePersona.name} (${activePersona.toneTraits}), calling user '${activePersona.userCallName}'.")
         }
         return rules.joinToString(" ")
     }
@@ -62,9 +68,9 @@ class SmartContextManager(
 
     /**
      * Refreshes time-of-day, DND, and battery telemetry.
-     * Returns an optional one-time Hindi alert message if the phone just entered Low Battery Mode (<15%).
+     * Returns an optional one-time character-styled Hindi alert message if the phone just entered Low Battery Mode (<15%).
      */
-    fun refresh(): String? {
+    fun refresh(activePersona: PersonaEntity? = null): String? {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         val (batteryPct, charging) = readBatteryStatus()
         val dndActive = readDndActive()
@@ -86,7 +92,10 @@ class SmartContextManager(
 
         if (!lowBatteryAlertSentThisCycle) {
             lowBatteryAlertSentThisCycle = true
-            return "Battery ${computed.batteryPercent} percent bachi hai. Main Power Saving mode on kar raha hoon."
+            return PersonaPromptBuilder.buildLowBatteryAlert(
+                persona = activePersona ?: PersonaPresets.DEFAULT_JARVIS,
+                batteryPercent = computed.batteryPercent
+            )
         }
         return null
     }

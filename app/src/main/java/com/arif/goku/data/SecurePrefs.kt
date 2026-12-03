@@ -47,7 +47,9 @@ data class GokuUserSettings(
     val lastDreamSummary: String = "",
     val lastDreamTimestampMs: Long = 0L,
     val backupGistId: String = "",
-    val lastBackupSummary: String = ""
+    val lastBackupSummary: String = "",
+    // Phase 8 settings
+    val activePersonaId: String = SecurePrefs.DEFAULT_ACTIVE_PERSONA_ID
 )
 
 /**
@@ -357,6 +359,19 @@ class SecurePrefs(context: Context) {
         refreshSnapshot()
     }
 
+    // --- Phase 8 Preferences (Character & Custom Persona Engine) ---
+
+    fun getActivePersonaId(): String =
+        prefs.getString(KEY_ACTIVE_PERSONA_ID, DEFAULT_ACTIVE_PERSONA_ID).orEmpty()
+            .trim()
+            .ifBlank { DEFAULT_ACTIVE_PERSONA_ID }
+
+    fun setActivePersonaId(personaId: String) {
+        val cleaned = personaId.trim().ifBlank { DEFAULT_ACTIVE_PERSONA_ID }
+        prefs.edit().putString(KEY_ACTIVE_PERSONA_ID, cleaned).apply()
+        refreshSnapshot()
+    }
+
     private fun refreshSnapshot() {
         _settingsFlow.value = readSnapshot()
     }
@@ -398,7 +413,8 @@ class SecurePrefs(context: Context) {
             lastDreamSummary = getLastDreamSummary(),
             lastDreamTimestampMs = getLastDreamTimestampMs(),
             backupGistId = getBackupGistId(),
-            lastBackupSummary = getLastBackupSummary()
+            lastBackupSummary = getLastBackupSummary(),
+            activePersonaId = getActivePersonaId()
         )
     }
 
@@ -434,7 +450,9 @@ class SecurePrefs(context: Context) {
         private const val KEY_LAST_DREAM_TIMESTAMP = "phase7_last_dream_timestamp"
         private const val KEY_BACKUP_GIST_ID = "phase7_backup_gist_id"
         private const val KEY_LAST_BACKUP_SUMMARY = "phase7_last_backup_summary"
+        private const val KEY_ACTIVE_PERSONA_ID = "phase8_active_persona_id"
 
+        const val DEFAULT_ACTIVE_PERSONA_ID = "preset_jarvis"
         const val DEFAULT_SMART_CALL_DELAY_SECONDS = 30
         const val DEFAULT_OWNER_NAME = "Arif"
 

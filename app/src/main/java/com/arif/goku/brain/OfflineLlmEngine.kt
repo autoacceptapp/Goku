@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.arif.goku.data.db.PersonaEntity
+import com.arif.goku.persona.PersonaPromptBuilder
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -259,7 +261,8 @@ class OfflineLlmEngine(context: Context) {
     suspend fun generateOfflineReply(
         userQuery: String,
         memoryBlock: String = "",
-        styleDirective: String = ""
+        styleDirective: String = "",
+        persona: PersonaEntity? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val modelFile = findInstalledModelFile()
             ?: return@withContext Result.failure(
@@ -269,7 +272,7 @@ class OfflineLlmEngine(context: Context) {
         inferenceMutex.withLock {
             try {
                 val engine = ensureEngineLoaded(modelFile)
-                val prompt = buildLocalPrompt(userQuery, memoryBlock, styleDirective)
+                val prompt = buildLocalPrompt(userQuery, memoryBlock, styleDirective, persona)
                 val rawResponse = engine.generateResponse(prompt).orEmpty().trim()
                 if (rawResponse.isBlank()) {
                     Result.failure(IllegalStateException("Local model ne khaali jawab diya."))
@@ -377,17 +380,15 @@ class OfflineLlmEngine(context: Context) {
     private fun buildLocalPrompt(
         userQuery: String,
         memoryBlock: String,
-        styleDirective: String
-    ): String = buildString {
-        appendLine("You are Goku, a warm, concise Hinglish/Hindi offline Android assistant. Reply in 1-2 short natural sentences without markdown.")
-        if (styleDirective.isNotBlank()) {
-            appendLine("Style: $styleDirective")
-        }
-        if (memoryBlock.isNotBlank()) {
-            appendLine(memoryBlock)
-        }
-        appendLine("User: $userQuery")
-        append("Goku: ")
+        styleDirective: String,
+        persona: PersonaEntity? = null
+    ): String {
+        return PersonaPromptBuilder.buildOfflineLlmPrompt(
+            persona = persona,
+            userQuery = userQuery,
+            memoryBlock = memoryBlock,
+            styleDirective = styleDirective
+        )
     }
 
     companion object {

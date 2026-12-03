@@ -5,10 +5,12 @@ import androidx.test.core.app.ApplicationProvider
 import com.arif.goku.voice.KwsDownloadStage
 import com.arif.goku.voice.KwsModelManager
 import com.arif.goku.voice.WakePhraseMatch
+import com.arif.goku.voice.WakeWordBridge
 import com.arif.goku.voice.WakeWordMatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -47,5 +49,31 @@ class SherpaKwsWiringTest {
         assertEquals(WakePhraseMatch.GOKU_STOP, WakeWordMatcher.matchPhrase("▁GO KU ▁STOP"))
         assertEquals(WakePhraseMatch.GOKU_STOP, WakeWordMatcher.matchPhrase("Goku stop"))
         assertNull(WakeWordMatcher.matchPhrase("hello world"))
+    }
+
+    @Test
+    fun wakeWordBridgeOwnerScopedPausePreventsVoiceUnpauseDuringSmartCall() {
+        try {
+            WakeWordBridge.setCapturePaused(false, owner = "smart_call")
+            WakeWordBridge.setCapturePaused(false)
+            assertFalse(WakeWordBridge.isCapturePaused.value)
+
+            // Smart call acquires pause
+            WakeWordBridge.setCapturePaused(true, owner = "smart_call")
+            assertTrue(WakeWordBridge.isCapturePaused.value)
+
+            // GokuVoiceManager starts & finishes speaking/listening using default owner
+            WakeWordBridge.setCapturePaused(true)
+            WakeWordBridge.setCapturePaused(false)
+            // Must remain paused while smart_call still owns pause!
+            assertTrue(WakeWordBridge.isCapturePaused.value)
+
+            // Smart call ends -> capture resumes cleanly
+            WakeWordBridge.setCapturePaused(false, owner = "smart_call")
+            assertFalse(WakeWordBridge.isCapturePaused.value)
+        } finally {
+            WakeWordBridge.setCapturePaused(false, owner = "smart_call")
+            WakeWordBridge.setCapturePaused(false)
+        }
     }
 }

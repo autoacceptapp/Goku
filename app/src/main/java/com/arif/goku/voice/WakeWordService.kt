@@ -27,6 +27,7 @@ import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.arif.goku.data.SecurePrefs
@@ -121,11 +122,18 @@ object WakeWordMatcher {
  * and GokuDashboardViewModel so AudioRecord never collides with SpeechRecognizer.
  */
 object WakeWordBridge {
+    private const val DEFAULT_PAUSE_OWNER = "default"
+    private val pauseOwnersLock = Any()
+    private val activePauseOwners = mutableSetOf<String>()
+
     private val _isServiceRunning = MutableStateFlow(false)
     val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
 
     private val _isCapturePaused = MutableStateFlow(false)
     val isCapturePaused: StateFlow<Boolean> = _isCapturePaused.asStateFlow()
+
+    private val _isAppInForeground = MutableStateFlow(false)
+    val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
 
     private val _engineModeLabel = MutableStateFlow("OFF")
     val engineModeLabel: StateFlow<String> = _engineModeLabel.asStateFlow()
@@ -147,8 +155,23 @@ object WakeWordBridge {
         }
     }
 
-    fun setCapturePaused(paused: Boolean) {
-        _isCapturePaused.value = paused
+    fun setCapturePaused(paused: Boolean, owner: String = DEFAULT_PAUSE_OWNER) {
+        synchronized(pauseOwnersLock) {
+            if (paused) {
+                activePauseOwners.add(owner)
+            } else {
+                activePauseOwners.remove(owner)
+            }
+            _isCapturePaused.value = activePauseOwners.isNotEmpty()
+        }
+    }
+
+    fun setAppInForeground(inForeground: Boolean) {
+        _isAppInForeground.value = inForeground
+    }
+
+    fun recordDetectedPhrase(phrase: String) {
+        _lastDetectedPhrase.value = phrase
     }
 
     fun setEngineModeLabel(label: String) {
@@ -255,6 +278,7 @@ class WakeWordService : Service() {
             val floatBuffer = FloatArray(FRAME_SAMPLES)
             var noiseFloor = 380.0
             var consecutiveSpeechFrames = 0
+            var consecutiveReadErrors = 0
             var lastContextCheckMs = 0L
 
             try {
@@ -299,6 +323,7 @@ class WakeWordService : Service() {
                         releaseAudioRecord(audioRecord)
                         audioRecord = null
                         consecutiveSpeechFrames = 0
+                        consecutiveReadErrors = 0
                         kwsSession?.reset()
                         delay(220L)
                         continue
@@ -312,7 +337,21 @@ class WakeWordService : Service() {
                         }
                         try {
                             audioRecord.startRecording()
-                        } catch (_: Exception) {
+                            consecutiveReadErrors = 0
+                        } catch (e: IllegalStateException) {
+                            Log.w(TAG, "AudioRecord.startRecording failed (IllegalStateException)", e)
+                            releaseAudioRecord(audioRecord)
+                            audioRecord = null
+                            delay(1200L)
+                            continue
+                        } catch (e: SecurityException) {
+                            Log.w(TAG, "AudioRecord.startRecording failed (SecurityException)", e)
+                            releaseAudioRecord(audioRecord)
+                            audioRecord = null
+                            delay(1200L)
+                            continue
+                        } catch (e: Exception) {
+                            Log.w(TAG, "AudioRecord.startRecording failed", e)
                             releaseAudioRecord(audioRecord)
                             audioRecord = null
                             delay(1200L)
@@ -320,11 +359,36 @@ class WakeWordService : Service() {
                         }
                     }
 
-                    val readCount = audioRecord.read(pcmBuffer, 0, pcmBuffer.size)
+                    val readCount = try {
+                        audioRecord.read(pcmBuffer, 0, pcmBuffer.size)
+                    } catch (e: IllegalStateException) {
+                        Log.w(TAG, "AudioRecord.read threw IllegalStateException", e)
+                        AudioRecord.ERROR_INVALID_OPERATION
+                    } catch (e: SecurityException) {
+                        Log.w(TAG, "AudioRecord.read threw SecurityException", e)
+                        AudioRecord.ERROR_INVALID_OPERATION
+                    }
                     if (readCount <= 0) {
-                        delay(50L)
+                        consecutiveReadErrors++
+                        if (consecutiveReadErrors >= MAX_CONSECUTIVE_READ_ERRORS) {
+                            Log.w(
+                                TAG,
+                                "Dead mic recovery triggered after $consecutiveReadErrors consecutive read errors (last code=$readCount). Releasing AudioRecord and retrying in ${DEAD_MIC_RECOVERY_DELAY_MS}ms."
+                            )
+                            consecutiveReadErrors = 0
+                            consecutiveSpeechFrames = 0
+                            releaseAudioRecord(audioRecord)
+                            audioRecord = null
+                            kwsSession?.reset()
+                            if (isActive && !WakeWordBridge.isCapturePaused.value) {
+                                delay(DEAD_MIC_RECOVERY_DELAY_MS)
+                            }
+                        } else {
+                            delay(50L)
+                        }
                         continue
                     }
+                    consecutiveReadErrors = 0
 
                     val activeSession = kwsSession
                     if (activeSession != null) {
@@ -573,21 +637,28 @@ class WakeWordService : Service() {
                     } catch (_: Exception) {
                     }
                 } else {
-                    // Screen unlocked: wake Floating Overlay Orb + trigger immediate listening
+                    // Screen unlocked: wake Floating Overlay Orb visual and emit ONLY ONE mic trigger
                     if (Settings.canDrawOverlays(this)) {
                         GokuOverlayService.start(this)
                         OverlayBridge.updateState(OverlayOrbState.LISTENING)
                     }
-                    WakeWordBridge.emitEvent(WakeWordEvent.HEY_GOKU_UNLOCKED, detectedPhrase)
-                    OverlayBridge.emitCommand(OverlayCommand.TAP_ORB)
 
-                    val openIntent = Intent(this, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        putExtra(GokuOverlayService.EXTRA_TRIGGER_VOICE_LISTEN, true)
-                    }
-                    try {
-                        startActivity(openIntent)
-                    } catch (_: Exception) {
+                    if (WakeWordBridge.isAppInForeground.value) {
+                        // MainActivity is already visible: emit only WakeWordBridge event
+                        WakeWordBridge.emitEvent(WakeWordEvent.HEY_GOKU_UNLOCKED, detectedPhrase)
+                    } else {
+                        // MainActivity is in background: launch via single intent trigger only
+                        WakeWordBridge.recordDetectedPhrase(detectedPhrase)
+                        val openIntent = Intent(this, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            putExtra(GokuOverlayService.EXTRA_TRIGGER_VOICE_LISTEN, true)
+                        }
+                        try {
+                            startActivity(openIntent)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Background MainActivity launch blocked; falling back to WakeWordBridge event", e)
+                            WakeWordBridge.emitEvent(WakeWordEvent.HEY_GOKU_UNLOCKED, detectedPhrase)
+                        }
                     }
                 }
             }
@@ -691,11 +762,14 @@ class WakeWordService : Service() {
     }
 
     companion object {
+        private const val TAG = "WakeWordService"
         private const val CHANNEL_ID = "goku_wake_word_channel"
         private const val NOTIFICATION_ID = 3045
         private const val SAMPLE_RATE_HZ = 16_000
         private const val FRAME_SAMPLES = 1600 // 100ms @ 16kHz
         private const val SPEECH_FRAMES_REQUIRED = 3
+        private const val MAX_CONSECUTIVE_READ_ERRORS = 5
+        private const val DEAD_MIC_RECOVERY_DELAY_MS = 1_000L
         private const val TRIGGER_COOLDOWN_MS = 2800L
         private const val VERIFY_TIMEOUT_MS = 3200L
         private const val POWER_SAVE_DUTY_SLEEP_MS = 450L

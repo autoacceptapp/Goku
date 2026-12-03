@@ -3,7 +3,12 @@ package com.arif.goku.brain
 import com.arif.goku.action.GokuAction
 import com.arif.goku.action.GokuActionType
 import com.arif.goku.data.db.MemoryManager
+import com.arif.goku.data.db.PersonaEntity
+import com.arif.goku.data.db.PersonaManager
+import com.arif.goku.data.db.PersonaPresets
+import com.arif.goku.persona.PersonaPromptBuilder
 import com.arif.goku.system.FocusShieldManager
+import kotlinx.coroutines.CancellationException
 
 enum class ActiveBrainTier(val badgeText: String) {
     ONLINE_GEMINI("ONLINE (Gemini)"),
@@ -51,13 +56,24 @@ sealed class BrainRouteResult {
 class BrainRouter(
     private val geminiClient: GeminiChatClient,
     private val offlineLlmEngine: OfflineLlmEngine,
-    private val memoryManager: MemoryManager
+    private val memoryManager: MemoryManager,
+    private val personaManager: PersonaManager? = null
 ) {
     fun resolveActiveTier(): ActiveBrainTier {
         return resolveTier(
             isOnlineWithKey = geminiClient.checkBrainStatus() == BrainConnectionStatus.ONLINE,
             hasLocalLlmModel = offlineLlmEngine.isModelAvailable()
         )
+    }
+
+    private suspend fun resolveActivePersonaSafe(): PersonaEntity {
+        return try {
+            personaManager?.getActivePersonaSafe() ?: PersonaPresets.DEFAULT_JARVIS
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            PersonaPresets.DEFAULT_JARVIS
+        }
     }
 
     suspend fun route(
@@ -79,10 +95,17 @@ class BrainRouter(
         // Passively learn personal facts/contacts/preferences in background
         memoryManager.autoExtractFromUserMessage(cleaned)
 
+        // Resolve active character persona (always falls back safely to Jarvis)
+        val activePersona = resolveActivePersonaSafe()
+
         // 1. Tier 1 — Fast Offline Reflex (0ms, zero internet required)
         val reflexAction = matchFastOfflineReflex(cleaned)
         if (reflexAction != null) {
-            return BrainRouteResult.FastReflexAction(action = reflexAction)
+            val personaIntro = PersonaPromptBuilder.buildFastReflexIntro(activePersona, reflexAction)
+            return BrainRouteResult.FastReflexAction(
+                action = reflexAction,
+                introReplyHindi = personaIntro
+            )
         }
 
         // Retrieve top relevant personal memories for both Offline Local AI and Online Gemini
@@ -97,7 +120,8 @@ class BrainRouter(
                     userMessage = cleaned,
                     liveContext = liveContext,
                     smartContextDirective = smartContextDirective,
-                    memoryBlock = memoryBlock
+                    memoryBlock = memoryBlock,
+                    persona = activePersona
                 )
             ) {
                 is GeminiReplyResult.Success -> BrainRouteResult.BrainResponse(
@@ -113,7 +137,13 @@ class BrainRouter(
                         BrainRouteResult.Error(gemRes.userMessage, isCancelled = true)
                     } else if (offlineLlmEngine.isModelAvailable()) {
                         // Seamless fallback to Offline Local AI if cloud call fails mid-flight
-                        runLocalOfflineLlm(cleaned, memoryBlock, smartContextDirective, relevantMemories.size)
+                        runLocalOfflineLlm(
+                            userQuery = cleaned,
+                            memoryBlock = memoryBlock,
+                            styleDirective = smartContextDirective,
+                            memoryCount = relevantMemories.size,
+                            persona = activePersona
+                        )
                     } else {
                         BrainRouteResult.Error(gemRes.userMessage, isCancelled = false)
                     }
@@ -123,7 +153,13 @@ class BrainRouter(
 
         // 3. Tier 2 — Offline Local LLM (LiteRT-LM / MediaPipe)
         if (activeTier == ActiveBrainTier.OFFLINE_LOCAL_AI) {
-            return runLocalOfflineLlm(cleaned, memoryBlock, smartContextDirective, relevantMemories.size)
+            return runLocalOfflineLlm(
+                userQuery = cleaned,
+                memoryBlock = memoryBlock,
+                styleDirective = smartContextDirective,
+                memoryCount = relevantMemories.size,
+                persona = activePersona
+            )
         }
 
         // 4. Offline Reflex-only fallback when offline and no local .task/.litertlm model imported
@@ -139,12 +175,14 @@ class BrainRouter(
         userQuery: String,
         memoryBlock: String,
         styleDirective: String,
-        memoryCount: Int
+        memoryCount: Int,
+        persona: PersonaEntity
     ): BrainRouteResult {
         val localRes = offlineLlmEngine.generateOfflineReply(
             userQuery = userQuery,
             memoryBlock = memoryBlock,
-            styleDirective = styleDirective
+            styleDirective = styleDirective,
+            persona = persona
         )
         return localRes.fold(
             onSuccess = { reply ->

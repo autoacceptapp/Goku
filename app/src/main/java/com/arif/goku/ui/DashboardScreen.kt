@@ -148,6 +148,8 @@ fun DashboardScreen(
     val logcatReport by viewModel.logcatReport.collectAsStateWithLifecycle()
     val isDiagnosingLogcat by viewModel.isDiagnosingLogcat.collectAsStateWithLifecycle()
     val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
+    val personas by viewModel.personas.collectAsStateWithLifecycle()
+    val activePersona by viewModel.activePersona.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     var textInput by remember { mutableStateOf("") }
@@ -256,6 +258,8 @@ fun DashboardScreen(
             ) {
                 HudHeader(
                     hasMessages = uiState.messages.isNotEmpty(),
+                    activePersonaName = activePersona.name,
+                    onPersonaClick = { viewModel.openSettings(SettingsTab.PERSONA) },
                     onClearChat = viewModel::clearConversation,
                     onOpenSettings = { viewModel.openSettings(SettingsTab.BRAIN) }
                 )
@@ -862,8 +866,16 @@ fun DashboardScreen(
             logcatReport = logcatReport,
             isDiagnosingLogcat = isDiagnosingLogcat,
             isBackupBusy = isBackupBusy,
+            personas = personas,
+            activePersona = activePersona,
             onSelectTab = viewModel::selectSettingsTab,
             onDismiss = viewModel::closeSettings,
+            onSelectPersona = viewModel::selectPersona,
+            onUpdatePersonaQuickTuning = viewModel::updatePersonaQuickTuning,
+            onSaveCustomOrEditedPersona = viewModel::saveCustomOrEditedPersona,
+            onDeleteCustomPersona = viewModel::deleteCustomPersona,
+            onResetPresetPersona = viewModel::resetPresetPersona,
+            onTestPersonaVoice = viewModel::testPersonaVoice,
             onSaveApiKey = viewModel::saveApiKey,
             onClearApiKey = viewModel::clearApiKey,
             onSelectModel = viewModel::selectGeminiModel,
@@ -992,6 +1004,8 @@ fun DashboardScreen(
 @Composable
 private fun HudHeader(
     hasMessages: Boolean,
+    activePersonaName: String,
+    onPersonaClick: () -> Unit,
     onClearChat: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -1002,7 +1016,7 @@ private fun HudHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column {
+        Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Filled.AutoAwesome,
@@ -1020,11 +1034,34 @@ private fun HudHeader(
             Text(
                 text = stringResource(R.string.hud_subtitle),
                 style = MaterialTheme.typography.labelSmall,
-                color = ArcCyan.copy(alpha = 0.85f)
+                color = ArcCyan.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Surface(
+                color = ArcCyanContainer,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onPersonaClick)
+                    .testTag("hud_chip_active_persona")
+            ) {
+                Text(
+                    text = activePersonaName.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ArcCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
             if (hasMessages) {
                 IconButton(
                     onClick = onClearChat,

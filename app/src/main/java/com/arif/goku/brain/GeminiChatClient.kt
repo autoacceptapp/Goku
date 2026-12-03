@@ -7,6 +7,8 @@ import android.util.Base64
 import com.arif.goku.action.ActionJsonParser
 import com.arif.goku.action.GokuAction
 import com.arif.goku.data.SecurePrefs
+import com.arif.goku.data.db.PersonaEntity
+import com.arif.goku.persona.PersonaPromptBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -98,7 +100,8 @@ class GeminiChatClient(
         liveContext: LiveContextSnapshot? = null,
         smartContextDirective: String = "",
         memoryBlock: String = "",
-        enableGoogleSearchGrounding: Boolean = securePrefs.isGoogleSearchGroundingEnabled()
+        enableGoogleSearchGrounding: Boolean = securePrefs.isGoogleSearchGroundingEnabled(),
+        persona: PersonaEntity? = null
     ): GeminiReplyResult = withContext(Dispatchers.IO) {
         val cleanedInput = userMessage.trim()
         if (cleanedInput.isEmpty()) {
@@ -140,7 +143,8 @@ class GeminiChatClient(
             payload = buildRequestJson(
                 userPrompt = promptWithContext,
                 smartContextDirective = smartContextDirective,
-                includeGoogleSearchTool = enableGoogleSearchGrounding
+                includeGoogleSearchTool = enableGoogleSearchGrounding,
+                persona = persona
             ),
             cleanedInput = cleanedInput
         )
@@ -155,7 +159,8 @@ class GeminiChatClient(
                 payload = buildRequestJson(
                     userPrompt = promptWithContext,
                     smartContextDirective = smartContextDirective,
-                    includeGoogleSearchTool = false
+                    includeGoogleSearchTool = false,
+                    persona = persona
                 ),
                 cleanedInput = cleanedInput
             )
@@ -348,7 +353,8 @@ class GeminiChatClient(
     private fun buildRequestJson(
         userPrompt: String,
         smartContextDirective: String,
-        includeGoogleSearchTool: Boolean
+        includeGoogleSearchTool: Boolean,
+        persona: PersonaEntity? = null
     ): JSONObject {
         val contentsArray = JSONArray()
 
@@ -370,7 +376,13 @@ class GeminiChatClient(
             }
         )
 
-        val fullSystemPrompt = if (smartContextDirective.isNotBlank()) {
+        val fullSystemPrompt = if (persona != null) {
+            PersonaPromptBuilder.buildGeminiSystemPrompt(
+                persona = persona,
+                smartContextDirective = smartContextDirective,
+                actionProtocolBlock = ACTION_PROTOCOL_BLOCK
+            )
+        } else if (smartContextDirective.isNotBlank()) {
             "$SYSTEM_PROMPT_PHASE4\n\nACTIVE CONTEXT RULES: $smartContextDirective"
         } else {
             SYSTEM_PROMPT_PHASE4
@@ -454,12 +466,8 @@ class GeminiChatClient(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val MAX_HISTORY_TURNS = 16
 
-        private const val SYSTEM_PROMPT_PHASE4 =
-            "Tum Goku ho — ek smart, friendly, loyal Jarvis-style personal AI phone agent. " +
-                "Hamesha natural, warm Hinglish ya aasaan Hindi mein chhote aur clear jawab do " +
-                "(1 se 3 sentences) taaki Hindi TTS voice mein mast lage. Markdown symbols (*, #, `) mat use karo. " +
-                "Agar [PERSONAL MEMORY VAULT] diya ho, to use yaad rakhkar personalized jawab do. " +
-                "Agar user koi phone action karne ko kahe, to apni Hindi reply ke BILKUL AAKHIR mein ek structured JSON block is exact format mein add karo:\n" +
+        const val ACTION_PROTOCOL_BLOCK =
+            "Agar user koi phone action karne ko kahe, to apni reply ke BILKUL AAKHIR mein ek structured JSON block is exact format mein add karo:\n" +
                 "<<<ACTION_JSON>>>\n" +
                 "{\"action\":\"ACTION_NAME\",\"target\":\"...\",\"text\":\"...\",\"phone\":\"...\",\"setting\":\"...\",\"enabled\":true,\"value\":180,\"forward\":true}\n" +
                 "<<<END_ACTION_JSON>>>\n" +
@@ -473,6 +481,13 @@ class GeminiChatClient(
                 "READ_NOTIFICATIONS, READ_SCREEN, PHONE_DOCTOR, FREEZE_APP (target=app/pkg), UNFREEZE_APP (target=app/pkg), " +
                 "GLOBAL_NAV (target='HOME'|'BACK'|'NOTIFICATIONS'), FOCUS_MODE (enabled=true/false for Kaam/Focus Mode).\n" +
                 "Agar user normal sawal pooche (koi phone action nahi), to JSON block bilkul mat bhejo."
+
+        private const val SYSTEM_PROMPT_PHASE4 =
+            "Tum Goku ho — ek smart, friendly, loyal Jarvis-style personal AI phone agent. " +
+                "Hamesha natural, warm Hinglish ya aasaan Hindi mein chhote aur clear jawab do " +
+                "(1 se 3 sentences) taaki Hindi TTS voice mein mast lage. Markdown symbols (*, #, `) mat use karo. " +
+                "Agar [PERSONAL MEMORY VAULT] diya ho, to use yaad rakhkar personalized jawab do. " +
+                ACTION_PROTOCOL_BLOCK
 
         fun sanitizeForSpeech(text: String): String {
             return text

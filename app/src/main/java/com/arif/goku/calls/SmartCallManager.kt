@@ -20,6 +20,7 @@ import com.arif.goku.data.db.CallSummaryDao
 import com.arif.goku.data.db.CallSummaryEntity
 import com.arif.goku.data.db.MemoryCategory
 import com.arif.goku.data.db.MemoryManager
+import com.arif.goku.voice.WakeWordBridge
 import com.example.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -209,23 +210,27 @@ class SmartCallManager(
      * Instant emergency stop (`"Goku stop"` or user Cancel button): cancels countdown, voice, and audio route.
      */
     fun cancelEmergencyStop(reason: String = "Goku Stop") {
-        countdownJob?.cancel()
-        countdownJob = null
-        listenTimeoutJob?.cancel()
-        listenTimeoutJob = null
-        voiceDelegate.stopVoice()
-        if (autoAnswerSessionActive) {
-            audioRouter.restoreNormalAudio()
-            autoAnswerSessionActive = false
-            isCurrentSessionSimulation = false
-        }
-        _state.update {
-            it.copy(
-                phase = SmartCallPhase.IDLE,
-                countdownSecondsLeft = 0,
-                isSpeakerphoneActive = false,
-                statusHindi = "Smart Call cancel kiya gaya ($reason)."
-            )
+        try {
+            countdownJob?.cancel()
+            countdownJob = null
+            listenTimeoutJob?.cancel()
+            listenTimeoutJob = null
+            voiceDelegate.stopVoice()
+            if (autoAnswerSessionActive) {
+                audioRouter.restoreNormalAudio()
+                autoAnswerSessionActive = false
+                isCurrentSessionSimulation = false
+            }
+            _state.update {
+                it.copy(
+                    phase = SmartCallPhase.IDLE,
+                    countdownSecondsLeft = 0,
+                    isSpeakerphoneActive = false,
+                    statusHindi = "Smart Call cancel kiya gaya ($reason)."
+                )
+            }
+        } finally {
+            onCallEndedCleanup()
         }
     }
 
@@ -335,6 +340,9 @@ class SmartCallManager(
     }
 
     private fun handleOffhook() {
+        // Pause wake-word AudioRecord while any phone call is active so mic isn't contested
+        pauseWakeWordCapture()
+
         // If our own auto-answer already transitioned into AUTO_ANSWERING / SPEAKING / LISTENING, ignore this OFFHOOK
         if (autoAnswerSessionActive) return
 
@@ -353,91 +361,126 @@ class SmartCallManager(
     }
 
     private fun handleCallEnded() {
-        if (countdownJob?.isActive == true && !autoAnswerSessionActive) {
-            countdownJob?.cancel()
-            countdownJob = null
-            _state.update {
-                it.copy(
-                    phase = SmartCallPhase.IDLE,
-                    countdownSecondsLeft = 0,
-                    statusHindi = "Call end / decline ho gayi — 30s timer cancel."
-                )
+        try {
+            if (countdownJob?.isActive == true && !autoAnswerSessionActive) {
+                countdownJob?.cancel()
+                countdownJob = null
+                _state.update {
+                    it.copy(
+                        phase = SmartCallPhase.IDLE,
+                        countdownSecondsLeft = 0,
+                        statusHindi = "Call end / decline ho gayi — 30s timer cancel."
+                    )
+                }
+                return
             }
-            return
-        }
 
-        if (autoAnswerSessionActive) {
-            finalizeAutoAnsweredSession(callerSpokeNow = false)
+            if (autoAnswerSessionActive) {
+                finalizeAutoAnsweredSession(callerSpokeNow = false)
+            }
+        } finally {
+            onCallEndedCleanup()
         }
+    }
+
+    private fun pauseWakeWordCapture() {
+        WakeWordBridge.setCapturePaused(true, owner = WAKE_PAUSE_OWNER)
+    }
+
+    private fun onCallEndedCleanup() {
+        WakeWordBridge.setCapturePaused(false, owner = WAKE_PAUSE_OWNER)
     }
 
     private fun triggerAutoAnswerFlow(identity: CallerIdentity, isSimulation: Boolean) {
         autoAnswerSessionActive = true
         sessionAnsweredAtMs = System.currentTimeMillis()
+        pauseWakeWordCapture()
 
-        _state.update {
-            it.copy(
-                phase = SmartCallPhase.AUTO_ANSWERING,
-                countdownSecondsLeft = 0,
-                statusHindi = "30s poora hua — Goku call pick karke speakerphone on kar raha hai…"
-            )
-        }
+        try {
+            _state.update {
+                it.copy(
+                    phase = SmartCallPhase.AUTO_ANSWERING,
+                    countdownSecondsLeft = 0,
+                    statusHindi = "30s poora hua — Goku call pick karke speakerphone on kar raha hai…"
+                )
+            }
 
-        val answerMode = answerDelegate.answerCall(isTestSimulation = isSimulation)
-        if (answerMode == null) {
+            val answerMode = answerDelegate.answerCall(isTestSimulation = isSimulation)
+            if (answerMode == null) {
+                autoAnswerSessionActive = false
+                isCurrentSessionSimulation = false
+                onCallEndedCleanup()
+                _state.update {
+                    it.copy(
+                        phase = SmartCallPhase.IDLE,
+                        statusHindi = "Auto-answer fail hua — ANSWER_PHONE_CALLS permission ya Default Dialer role grant karein."
+                    )
+                }
+                return
+            }
+
+            val speakerEnabled = audioRouter.enableSpeakerphone()
+            val ownerName = securePrefs.getSmartCallOwnerName()
+            val greetingHindi =
+                "Namaste, main Goku bol raha hoon, $ownerName abhi phone nahi utha pa rahe — aap apna message bata dein."
+
+            _state.update {
+                it.copy(
+                    phase = SmartCallPhase.SPEAKING_GREETING,
+                    isSpeakerphoneActive = speakerEnabled,
+                    activeAnswerMode = answerMode,
+                    statusHindi = "Speakerphone ON (${answerMode.label}) — Hindi greeting bol raha hoon…"
+                )
+            }
+
+            voiceDelegate.speakGreetingThenListen(greetingHindi) {
+                if (!autoAnswerSessionActive) return@speakGreetingThenListen
+                pauseWakeWordCapture()
+                _state.update {
+                    it.copy(
+                        phase = SmartCallPhase.LISTENING_CALLER,
+                        statusHindi = "Caller ka message sun raha hoon (Speakerphone ON)…"
+                    )
+                }
+                // Start bounded listening window so session always concludes & saves cleanly even if caller is silent
+                listenTimeoutJob?.cancel()
+                listenTimeoutJob = scope.launch {
+                    delay(callerListenTimeoutMs)
+                    if (autoAnswerSessionActive) {
+                        finalizeAutoAnsweredSession(callerSpokeNow = false)
+                    }
+                }
+            }
+        } catch (t: Throwable) {
             autoAnswerSessionActive = false
+            isCurrentSessionSimulation = false
+            audioRouter.restoreNormalAudio()
+            onCallEndedCleanup()
+            if (t is CancellationException) throw t
             _state.update {
                 it.copy(
                     phase = SmartCallPhase.IDLE,
-                    statusHindi = "Auto-answer fail hua — ANSWER_PHONE_CALLS permission ya Default Dialer role grant karein."
+                    isSpeakerphoneActive = false,
+                    statusHindi = "Smart Call auto-answer mein error aaya."
                 )
-            }
-            return
-        }
-
-        val speakerEnabled = audioRouter.enableSpeakerphone()
-        val ownerName = securePrefs.getSmartCallOwnerName()
-        val greetingHindi =
-            "Namaste, main Goku bol raha hoon, $ownerName abhi phone nahi utha pa rahe — aap apna message bata dein."
-
-        _state.update {
-            it.copy(
-                phase = SmartCallPhase.SPEAKING_GREETING,
-                isSpeakerphoneActive = speakerEnabled,
-                activeAnswerMode = answerMode,
-                statusHindi = "Speakerphone ON (${answerMode.label}) — Hindi greeting bol raha hoon…"
-            )
-        }
-
-        voiceDelegate.speakGreetingThenListen(greetingHindi) {
-            if (!autoAnswerSessionActive) return@speakGreetingThenListen
-            _state.update {
-                it.copy(
-                    phase = SmartCallPhase.LISTENING_CALLER,
-                    statusHindi = "Caller ka message sun raha hoon (Speakerphone ON)…"
-                )
-            }
-            // Start bounded listening window so session always concludes & saves cleanly even if caller is silent
-            listenTimeoutJob?.cancel()
-            listenTimeoutJob = scope.launch {
-                delay(callerListenTimeoutMs)
-                if (autoAnswerSessionActive) {
-                    finalizeAutoAnsweredSession(callerSpokeNow = false)
-                }
             }
         }
     }
 
     private fun finalizeAutoAnsweredSession(callerSpokeNow: Boolean) {
-        if (!autoAnswerSessionActive) return
+        if (!autoAnswerSessionActive) {
+            onCallEndedCleanup()
+            return
+        }
         autoAnswerSessionActive = false
         val wasSimulation = isCurrentSessionSimulation
         isCurrentSessionSimulation = false
 
-        listenTimeoutJob?.cancel()
-        listenTimeoutJob = null
-        voiceDelegate.stopVoice()
-        audioRouter.restoreNormalAudio()
+        try {
+            listenTimeoutJob?.cancel()
+            listenTimeoutJob = null
+            voiceDelegate.stopVoice()
+            audioRouter.restoreNormalAudio()
 
         val identity = currentCallerIdentity ?: CallerIdentity(
             displayName = _state.value.callerName.ifBlank { "Unknown Caller" },
@@ -466,37 +509,40 @@ class SmartCallManager(
             durationSeconds = durationSec
         )
 
-        if (callerSpokeNow || wasSimulation) {
-            answerDelegate.endCallIfPossible(isTestSimulation = wasSimulation)
-        }
+            if (callerSpokeNow || wasSimulation) {
+                answerDelegate.endCallIfPossible(isTestSimulation = wasSimulation)
+            }
 
-        _state.update {
-            it.copy(
-                phase = SmartCallPhase.COMPLETED,
-                isSpeakerphoneActive = false,
-                countdownSecondsLeft = 0,
-                capturedTranscript = entity.transcript,
-                statusHindi = summaryHindi
-            )
-        }
-
-        scope.launch(ioDispatcher) {
-            val savedId = runCatching { callSummaryDao.insertCallSummary(entity) }.getOrDefault(0L)
-            val persisted = entity.copy(id = savedId)
-            runCatching {
-                memoryManager.saveOrUpsertMemory(
-                    category = MemoryCategory.FACT,
-                    aliasKey = "Last Call: ${identity.displayName}",
-                    content = "${identity.phoneNumber} — ${entity.transcript}"
+            _state.update {
+                it.copy(
+                    phase = SmartCallPhase.COMPLETED,
+                    isSpeakerphoneActive = false,
+                    countdownSecondsLeft = 0,
+                    capturedTranscript = entity.transcript,
+                    statusHindi = summaryHindi
                 )
             }
-            runCatching { postCallSummaryNotification(persisted) }
-            _completions.tryEmit(
-                SmartCallCompletionEvent(
-                    summaryEntity = persisted,
-                    spokenNoticeHindi = summaryHindi
+
+            scope.launch(ioDispatcher) {
+                val savedId = runCatching { callSummaryDao.insertCallSummary(entity) }.getOrDefault(0L)
+                val persisted = entity.copy(id = savedId)
+                runCatching {
+                    memoryManager.saveOrUpsertMemory(
+                        category = MemoryCategory.FACT,
+                        aliasKey = "Last Call: ${identity.displayName}",
+                        content = "${identity.phoneNumber} — ${entity.transcript}"
+                    )
+                }
+                runCatching { postCallSummaryNotification(persisted) }
+                _completions.tryEmit(
+                    SmartCallCompletionEvent(
+                        summaryEntity = persisted,
+                        spokenNoticeHindi = summaryHindi
+                    )
                 )
-            )
+            }
+        } finally {
+            onCallEndedCleanup()
         }
     }
 
@@ -526,6 +572,7 @@ class SmartCallManager(
 
     companion object {
         private const val CALL_CHANNEL_ID = "goku_smart_call_channel"
+        private const val WAKE_PAUSE_OWNER = "smart_call"
 
         private val SPAM_PREFIXES = listOf("140", "+91140", "1600", "+911600", "1800")
 

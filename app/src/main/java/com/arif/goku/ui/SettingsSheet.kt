@@ -90,6 +90,7 @@ import com.arif.goku.data.SecurePrefs
 import com.arif.goku.data.db.CallSummaryEntity
 import com.arif.goku.data.db.MemoryCategory
 import com.arif.goku.data.db.MemoryEntity
+import com.arif.goku.data.db.PersonaEntity
 import com.arif.goku.data.db.SkillEntity
 import com.arif.goku.dev.GitHubBuildReport
 import com.arif.goku.habits.PredictedHabitSuggestion
@@ -152,8 +153,16 @@ fun SettingsSheet(
     logcatReport: LogcatDiagnosisReport?,
     isDiagnosingLogcat: Boolean,
     isBackupBusy: Boolean,
+    personas: List<PersonaEntity>,
+    activePersona: PersonaEntity,
     onSelectTab: (SettingsTab) -> Unit,
     onDismiss: () -> Unit,
+    onSelectPersona: (String) -> Unit,
+    onUpdatePersonaQuickTuning: (String, String, Float, Float) -> Unit,
+    onSaveCustomOrEditedPersona: (String?, String, String, String, String, String, String, Float, Float) -> Unit,
+    onDeleteCustomPersona: (String) -> Unit,
+    onResetPresetPersona: (String) -> Unit,
+    onTestPersonaVoice: (PersonaEntity, Float, Float) -> Unit,
     onSaveApiKey: (String) -> Unit,
     onClearApiKey: () -> Unit,
     onSelectModel: (String) -> Unit,
@@ -275,6 +284,17 @@ fun SettingsSheet(
                     modifier = Modifier.testTag("settings_tab_brain")
                 )
                 Tab(
+                    selected = uiState.activeSettingsTab == SettingsTab.PERSONA,
+                    onClick = { onSelectTab(SettingsTab.PERSONA) },
+                    text = {
+                        Text(
+                            text = "Persona (${activePersona.name})",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    },
+                    modifier = Modifier.testTag("settings_tab_persona")
+                )
+                Tab(
                     selected = uiState.activeSettingsTab == SettingsTab.SKILLS_BACKUP,
                     onClick = { onSelectTab(SettingsTab.SKILLS_BACKUP) },
                     text = {
@@ -376,6 +396,17 @@ fun SettingsSheet(
                         onDeleteLocalLlm = onDeleteLocalLlm,
                         onToggleContinuous = onToggleContinuous,
                         onTestHindiVoice = onTestHindiVoice
+                    )
+
+                    SettingsTab.PERSONA -> PersonaStudioSettingsSection(
+                        personas = personas,
+                        activePersona = activePersona,
+                        onSelectPersona = onSelectPersona,
+                        onUpdateQuickTuning = onUpdatePersonaQuickTuning,
+                        onSaveCustomOrEditedPersona = onSaveCustomOrEditedPersona,
+                        onDeleteCustomPersona = onDeleteCustomPersona,
+                        onResetPresetPersona = onResetPresetPersona,
+                        onTestPersonaVoice = onTestPersonaVoice
                     )
 
                     SettingsTab.SKILLS_BACKUP -> SkillsAndBackupSettingsSection(
@@ -1253,7 +1284,7 @@ private fun PermissionRow(label: String, granted: Boolean) {
 }
 
 @Composable
-private fun SettingsCard(content: @Composable () -> Unit) {
+internal fun SettingsCard(content: @Composable () -> Unit) {
     Surface(
         color = ElevatedHudCard,
         shape = RoundedCornerShape(16.dp),
@@ -1272,7 +1303,7 @@ private fun SettingsCard(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun StatusPillMini(label: String, color: Color) {
+internal fun StatusPillMini(label: String, color: Color) {
     Surface(
         color = color.copy(alpha = 0.14f),
         shape = RoundedCornerShape(999.dp),

@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableIntStateOf
 import com.arif.goku.overlay.GokuOverlayService
 import com.arif.goku.ui.DashboardScreen
+import com.arif.goku.voice.WakeWordBridge
 import com.example.ui.theme.GokuAgentTheme
 
 class MainActivity : ComponentActivity() {
@@ -28,6 +29,16 @@ class MainActivity : ComponentActivity() {
                 DashboardScreen(autoListenTrigger = autoListenCounter.intValue)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        WakeWordBridge.setAppInForeground(true)
+    }
+
+    override fun onPause() {
+        WakeWordBridge.setAppInForeground(false)
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
