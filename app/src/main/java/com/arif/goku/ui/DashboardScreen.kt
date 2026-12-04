@@ -53,10 +53,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HealthAndSafety
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Terminal
@@ -77,6 +79,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -440,6 +443,81 @@ fun DashboardScreen(
                 val latestCallSummary = callSummaries.firstOrNull()
 
                 when {
+                    uiState.crashBannerMessage != null -> {
+                        val crashMsg = uiState.crashBannerMessage!!
+                        val isSafe = uiState.isSafeModeActive
+                        Surface(
+                            color = if (isSafe) CrimsonContainer else GokuAmberContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSafe) CrimsonEmergency else GokuAmber
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .testTag("crash_recovery_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.WarningAmber,
+                                        contentDescription = "Crash diagnostic alert",
+                                        tint = if (isSafe) CrimsonEmergency else GokuAmber,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = if (isSafe) {
+                                                "CRASHSHIELD • SAFE MODE ACTIVE"
+                                            } else {
+                                                "CRASHSHIELD • RECOVERED"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isSafe) CrimsonEmergency else GokuAmber
+                                        )
+                                        Text(
+                                            text = crashMsg,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (isSafe) {
+                                        Button(
+                                            onClick = viewModel::exitSafeModeAndDismissBanner,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.testTag("crash_banner_resume_button")
+                                        ) {
+                                            Text("RESUME", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = viewModel::dismissCrashBanner,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("crash_banner_dismiss_button")
+                                    ) {
+                                        Text("OK", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     isSmartCallActive -> {
                         Surface(
                             color = if (smartCallState.isSpamOrUnknown) CrimsonContainer else GokuAmberContainer,
@@ -787,11 +865,18 @@ fun DashboardScreen(
                                 audioLevel = voiceStatus.audioLevel,
                                 continuousSecondsLeft = voiceStatus.continuousSecondsLeft,
                                 continuousEnabled = userSettings.continuousListeningEnabled,
+                                isLiveVoiceMode = uiState.isLiveVoiceMode,
+                                isOfflineRecognition = voiceStatus.isOfflineRecognitionMode,
                                 partialTranscript = voiceStatus.partialTranscript,
                                 emergencyActive = safetyState.emergencyStopActive,
                                 orbSize = 164.dp,
                                 onOrbClick = {
                                     viewModel.onOrbTapped {
+                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                },
+                                onToggleLiveVoice = {
+                                    viewModel.toggleLiveVoiceMode {
                                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
                                 },
@@ -838,11 +923,18 @@ fun DashboardScreen(
                                 audioLevel = voiceStatus.audioLevel,
                                 continuousSecondsLeft = voiceStatus.continuousSecondsLeft,
                                 continuousEnabled = userSettings.continuousListeningEnabled,
+                                isLiveVoiceMode = uiState.isLiveVoiceMode,
+                                isOfflineRecognition = voiceStatus.isOfflineRecognitionMode,
                                 partialTranscript = voiceStatus.partialTranscript,
                                 emergencyActive = safetyState.emergencyStopActive,
                                 orbSize = compactOrbSize,
                                 onOrbClick = {
                                     viewModel.onOrbTapped {
+                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                },
+                                onToggleLiveVoice = {
+                                    viewModel.toggleLiveVoiceMode {
                                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
                                 },
@@ -1375,9 +1467,12 @@ private fun OrbControlSection(
     audioLevel: Float,
     continuousSecondsLeft: Int,
     continuousEnabled: Boolean,
+    isLiveVoiceMode: Boolean,
+    isOfflineRecognition: Boolean,
     partialTranscript: String,
     emergencyActive: Boolean,
     onOrbClick: () -> Unit,
+    onToggleLiveVoice: () -> Unit,
     onEmergencyStop: () -> Unit,
     modifier: Modifier = Modifier,
     orbSize: androidx.compose.ui.unit.Dp = 148.dp
@@ -1435,6 +1530,46 @@ private fun OrbControlSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(top = 2.dp)
         ) {
+            val liveColor = if (isLiveVoiceMode) EmeraldOnline else ArcCyan
+            Surface(
+                color = if (isLiveVoiceMode) EmeraldContainer else ElevatedHudCard,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (isLiveVoiceMode) EmeraldOnline else HudOutline
+                ),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onToggleLiveVoice)
+                    .testTag("live_voice_toggle_button")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isLiveVoiceMode) Icons.Filled.RecordVoiceOver else Icons.Filled.Mic,
+                        contentDescription = if (isLiveVoiceMode) "Turn off Live Voice Mode" else "Turn on Live Voice Mode",
+                        tint = liveColor,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            isLiveVoiceMode && voiceState == VoiceEngineState.SPEAKING -> "Live • Speaking"
+                            isLiveVoiceMode && (voiceState == VoiceEngineState.LISTENING ||
+                                voiceState == VoiceEngineState.CONTINUOUS_LISTENING) ->
+                                if (isOfflineRecognition) "Live • Offline Mic" else "Live • Listening"
+                            isLiveVoiceMode -> "Live Voice ON"
+                            else -> "Live Voice"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isLiveVoiceMode) EmeraldOnline else TextPrimary
+                    )
+                }
+            }
+
             Button(
                 onClick = onEmergencyStop,
                 colors = ButtonDefaults.buttonColors(
@@ -1458,7 +1593,7 @@ private fun OrbControlSection(
                 )
             }
 
-            if (continuousEnabled) {
+            if (continuousEnabled || voiceState == VoiceEngineState.CONTINUOUS_LISTENING) {
                 Surface(
                     color = ElevatedHudCard,
                     shape = RoundedCornerShape(999.dp),

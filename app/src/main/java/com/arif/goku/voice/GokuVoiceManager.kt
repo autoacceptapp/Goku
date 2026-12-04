@@ -2,6 +2,8 @@ package com.arif.goku.voice
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -36,12 +38,23 @@ data class VoiceUiStatus(
     val continuousSecondsLeft: Int = 0,
     val isSpeechRecognizerAvailable: Boolean = true,
     val isHindiTtsReady: Boolean = false,
+    val isTtsReady: Boolean = false,
+    val activeTtsLocaleTag: String = "hi-IN",
+    val isOfflineRecognitionMode: Boolean = false,
     val ttsNotice: String? = null
 )
 
+data class TtsLocaleSelection(
+    val locale: Locale,
+    val isHindi: Boolean,
+    val notice: String?
+)
+
 /**
- * Manages Android SpeechRecognizer (hi-IN) + TextToSpeech locked to Locale("hi", "IN")
- * with a 6-second Continuous Listening Mode after Goku finishes speaking.
+ * Manages Android SpeechRecognizer (hi-IN with offline fallback) + TextToSpeech
+ * (`hi-IN` -> `en-IN` -> `Locale.getDefault()` guaranteed fallback), safe 180ms
+ * WakeWordService mic handoff, automatic 250ms single retry on BUSY/AUDIO errors,
+ * and Continuous Listening Mode after Goku finishes speaking.
  */
 class GokuVoiceManager(
     context: Context,
@@ -50,7 +63,8 @@ class GokuVoiceManager(
     private val isEmergencyStopPhrase: (String) -> Boolean,
     private val onEmergencyStopHeard: (String) -> Unit,
     private val onFinalSpeechResult: (String) -> Unit,
-    private val onVoiceError: (String) -> Unit
+    private val onVoiceError: (String) -> Unit,
+    private val onContinuousTimeout: () -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -66,10 +80,19 @@ class GokuVoiceManager(
     private var currentTtsVolume: Float = 1.0f
     private var currentSpeechRate: Float = 1.0f
     private var currentVoicePitch: Float = 1.0f
+
+    @Volatile
+    private var activeTtsLocale: Locale = HINDI_LOCALE
+
+    @Volatile
+    private var busyOrAudioRetriedInTurn = false
+
     @Volatile
     private var isStartingListening = false
+
     @Volatile
     private var lastStartListeningElapsedMs = 0L
+
     @Volatile
     private var pendingUtteranceCallback: Pair<Int, () -> Unit>? = null
 
@@ -90,13 +113,17 @@ class GokuVoiceManager(
                 if (isDestroyed) return@TextToSpeech
                 if (initStatus == TextToSpeech.SUCCESS) {
                     val tts = textToSpeech ?: return@TextToSpeech
-                    val result = tts.setLanguage(HINDI_LOCALE)
-                    val hindiReady = result != TextToSpeech.LANG_MISSING_DATA &&
-                        result != TextToSpeech.LANG_NOT_SUPPORTED
-                    val notice = if (hindiReady) {
-                        null
-                    } else {
-                        "Hindi (hi-IN) TTS voice pack not installed on device; using default engine fallback."
+                    val selection = selectBestSupportedLocale { locale ->
+                        try {
+                            tts.setLanguage(locale)
+                        } catch (_: Throwable) {
+                            TextToSpeech.LANG_NOT_SUPPORTED
+                        }
+                    }
+                    activeTtsLocale = selection.locale
+                    try {
+                        tts.language = selection.locale
+                    } catch (_: Throwable) {
                     }
                     tts.setSpeechRate(currentSpeechRate)
                     tts.setPitch(currentVoicePitch)
@@ -124,20 +151,24 @@ class GokuVoiceManager(
                         }
                     })
                     _status.value = _status.value.copy(
-                        isHindiTtsReady = hindiReady,
-                        ttsNotice = notice
+                        isHindiTtsReady = selection.isHindi,
+                        isTtsReady = true,
+                        activeTtsLocaleTag = selection.locale.toLanguageTag(),
+                        ttsNotice = selection.notice
                     )
                 } else {
                     _status.value = _status.value.copy(
                         isHindiTtsReady = false,
+                        isTtsReady = false,
                         ttsNotice = "Text-to-Speech engine unavailable on this device."
                     )
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             _status.value = _status.value.copy(
                 isHindiTtsReady = false,
-                ttsNotice = "Could not initialize Hindi TTS."
+                isTtsReady = false,
+                ttsNotice = "Could not initialize Text-to-Speech engine."
             )
         }
     }
@@ -145,7 +176,10 @@ class GokuVoiceManager(
     fun setSpeechRate(rate: Float) {
         currentSpeechRate = rate.coerceIn(0.6f, 1.5f)
         mainHandler.post {
-            textToSpeech?.setSpeechRate(currentSpeechRate)
+            try {
+                textToSpeech?.setSpeechRate(currentSpeechRate)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -162,15 +196,19 @@ class GokuVoiceManager(
         currentSpeechRate = speechRate.coerceIn(0.6f, 1.5f)
         currentVoicePitch = voicePitch.coerceIn(0.6f, 1.5f)
         mainHandler.post {
-            textToSpeech?.setSpeechRate(currentSpeechRate)
-            textToSpeech?.setPitch(currentVoicePitch)
+            try {
+                textToSpeech?.setSpeechRate(currentSpeechRate)
+                textToSpeech?.setPitch(currentVoicePitch)
+            } catch (_: Throwable) {
+            }
         }
     }
 
     /**
-     * Speaks Hindi/Hinglish text using TextToSpeech locked to Locale("hi", "IN").
-     * When [reopenMicAfterSpeaking] is true and Continuous Listening Mode is enabled,
-     * automatically opens the mic for 6 seconds upon completion.
+     * Speaks Hindi/Hinglish text using the best available TTS locale
+     * (`hi-IN` -> `en-IN` -> `Locale.getDefault()`).
+     * When [reopenMicAfterSpeaking] is true and Continuous Listening / Live Voice Mode is enabled,
+     * automatically opens the mic after speaking finishes.
      */
     fun speakHindi(text: String, reopenMicAfterSpeaking: Boolean = true) {
         speakHindiInternal(text, reopenMicAfterSpeaking, onDoneCallback = null)
@@ -235,13 +273,34 @@ class GokuVoiceManager(
                 cb?.invoke()
                 return@post
             }
-            // Enforce Hindi locale & Smart Context / Persona pitch + volume/rate before speaking
+
             val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceIn(500, 3500)
             val speakable = if (cleaned.length > maxLen) cleaned.take(maxLen) else cleaned
             val contFlag = if (reopenMicAfterSpeaking && isContinuousModeEnabled()) "1" else "0"
             val utteranceId = "$gen:${UUID.randomUUID()}:cont=$contFlag"
             val speakResult = try {
-                tts.language = HINDI_LOCALE
+                // Use resolved working locale (hi-IN -> en-IN -> default), re-resolving if needed
+                val langStatus = tts.setLanguage(activeTtsLocale)
+                if (langStatus == TextToSpeech.LANG_MISSING_DATA ||
+                    langStatus == TextToSpeech.LANG_NOT_SUPPORTED
+                ) {
+                    val fallback = selectBestSupportedLocale { locale ->
+                        try {
+                            tts.setLanguage(locale)
+                        } catch (_: Throwable) {
+                            TextToSpeech.LANG_NOT_SUPPORTED
+                        }
+                    }
+                    activeTtsLocale = fallback.locale
+                    tts.language = fallback.locale
+                    _status.value = _status.value.copy(
+                        isHindiTtsReady = fallback.isHindi,
+                        isTtsReady = true,
+                        activeTtsLocaleTag = fallback.locale.toLanguageTag(),
+                        ttsNotice = fallback.notice
+                    )
+                }
+
                 tts.setPitch((overridePitch ?: currentVoicePitch).coerceIn(0.6f, 1.5f))
                 tts.setSpeechRate((overrideSpeed ?: currentSpeechRate).coerceIn(0.6f, 1.5f))
                 val params = Bundle().apply {
@@ -254,7 +313,7 @@ class GokuVoiceManager(
                     continuousSecondsLeft = 0
                 )
                 tts.speak(speakable, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 TextToSpeech.ERROR
             }
             if (speakResult == TextToSpeech.ERROR) {
@@ -264,23 +323,43 @@ class GokuVoiceManager(
     }
 
     fun startListening(isContinuousWindow: Boolean = false) {
+        startListeningInternal(isContinuousWindow = isContinuousWindow, resetRetry = true)
+    }
+
+    private fun startListeningInternal(
+        isContinuousWindow: Boolean,
+        resetRetry: Boolean
+    ) {
         synchronized(startListenLock) {
             if (isDestroyed) return
             if (isStartingListening || _status.value.engineState != VoiceEngineState.IDLE) return
             val nowElapsed = SystemClock.elapsedRealtime()
-            if (lastStartListeningElapsedMs > 0L &&
+            if (resetRetry &&
+                lastStartListeningElapsedMs > 0L &&
                 (nowElapsed - lastStartListeningElapsedMs) < START_LISTEN_DEBOUNCE_MS
             ) {
                 return
             }
             lastStartListeningElapsedMs = nowElapsed
             isStartingListening = true
+            if (resetRetry) {
+                busyOrAudioRetriedInTurn = false
+            }
         }
 
-        val available = SpeechRecognizer.isRecognitionAvailable(appContext)
-        _status.value = _status.value.copy(isSpeechRecognizerAvailable = available)
+        val available = try {
+            SpeechRecognizer.isRecognitionAvailable(appContext)
+        } catch (_: Throwable) {
+            false
+        }
+        val offlineMode = isDeviceOffline(appContext)
+        _status.value = _status.value.copy(
+            isSpeechRecognizerAvailable = available,
+            isOfflineRecognitionMode = offlineMode
+        )
         if (!available) {
             isStartingListening = false
+            WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
             onVoiceError("Speech recognition service device par available nahi hai. Neeche text input use karein.")
             return
         }
@@ -289,68 +368,79 @@ class GokuVoiceManager(
         cancelContinuousTimer()
         speechDetectedInCurrentTurn = false
 
+        // Pause 24x7 wake word capture IMMEDIATELY so WakeWordService releases AudioRecord
+        WakeWordBridge.setCapturePaused(true, owner = voicePauseOwner)
+        _status.value = _status.value.copy(
+            engineState = if (isContinuousWindow) {
+                VoiceEngineState.CONTINUOUS_LISTENING
+            } else {
+                VoiceEngineState.LISTENING
+            },
+            partialTranscript = "",
+            audioLevel = 0.12f,
+            continuousSecondsLeft = if (isContinuousWindow) CONTINUOUS_WINDOW_SECONDS else 0
+        )
+
         mainHandler.post {
             if (isDestroyed || sessionGeneration.get() != gen) {
                 isStartingListening = false
                 return@post
             }
-            WakeWordBridge.setCapturePaused(true, owner = voicePauseOwner)
-            textToSpeech?.stop()
+            try {
+                textToSpeech?.stop()
+            } catch (_: Throwable) {
+            }
             stopRecognizerInternal()
 
-            try {
-                val recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
-                speechRecognizer = recognizer
-                recognizer.setRecognitionListener(createListener(gen))
-
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(
-                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                    )
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, HINDI_LOCALE_TAG)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, HINDI_LOCALE_TAG)
-                    putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                    putExtra(
-                        RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                        2200L
-                    )
+            // Wait 180ms so WakeWordService finishes current PCM frame and releases hardware AudioRecord
+            mainHandler.postDelayed({
+                if (isDestroyed || sessionGeneration.get() != gen) {
+                    isStartingListening = false
+                    return@postDelayed
                 }
 
-                _status.value = _status.value.copy(
-                    engineState = if (isContinuousWindow) {
-                        VoiceEngineState.CONTINUOUS_LISTENING
-                    } else {
-                        VoiceEngineState.LISTENING
-                    },
-                    partialTranscript = "",
-                    audioLevel = 0.15f,
-                    continuousSecondsLeft = if (isContinuousWindow) CONTINUOUS_WINDOW_SECONDS else 0
-                )
-                isStartingListening = false
+                try {
+                    val recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
+                    speechRecognizer = recognizer
+                    recognizer.setRecognitionListener(createListener(gen))
 
-                recognizer.startListening(intent)
+                    val preferOfflineNow = isDeviceOffline(appContext)
+                    val intent = buildRecognitionIntent(preferOffline = preferOfflineNow)
 
-                if (isContinuousWindow) {
-                    startContinuousWindowCountdown(gen)
+                    _status.value = _status.value.copy(
+                        engineState = if (isContinuousWindow) {
+                            VoiceEngineState.CONTINUOUS_LISTENING
+                        } else {
+                            VoiceEngineState.LISTENING
+                        },
+                        audioLevel = 0.18f,
+                        isOfflineRecognitionMode = preferOfflineNow,
+                        continuousSecondsLeft = if (isContinuousWindow) CONTINUOUS_WINDOW_SECONDS else 0
+                    )
+                    isStartingListening = false
+
+                    recognizer.startListening(intent)
+
+                    if (isContinuousWindow) {
+                        startContinuousWindowCountdown(gen)
+                    }
+                } catch (_: Throwable) {
+                    isStartingListening = false
+                    WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
+                    _status.value = _status.value.copy(
+                        engineState = VoiceEngineState.IDLE,
+                        audioLevel = 0f,
+                        continuousSecondsLeft = 0
+                    )
+                    onVoiceError("Mic start nahi ho paya. Permission aur Google Speech service check karein.")
                 }
-            } catch (_: Exception) {
-                isStartingListening = false
-                WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
-                _status.value = _status.value.copy(
-                    engineState = VoiceEngineState.IDLE,
-                    audioLevel = 0f,
-                    continuousSecondsLeft = 0
-                )
-                onVoiceError("Mic start nahi ho paya. Permission aur Google Speech service check karein.")
-            }
+            }, MIC_HANDOFF_DELAY_MS)
         }
     }
 
     fun stopListening() {
         isStartingListening = false
+        busyOrAudioRetriedInTurn = false
         sessionGeneration.incrementAndGet()
         cancelContinuousTimer()
         mainHandler.post {
@@ -372,13 +462,14 @@ class GokuVoiceManager(
      */
     fun emergencyStop() {
         isStartingListening = false
+        busyOrAudioRetriedInTurn = false
         sessionGeneration.incrementAndGet()
         pendingUtteranceCallback = null
         cancelContinuousTimer()
         mainHandler.post {
             try {
                 textToSpeech?.stop()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
             stopRecognizerInternal()
             WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
@@ -397,7 +488,7 @@ class GokuVoiceManager(
         mainHandler.post {
             try {
                 textToSpeech?.shutdown()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
             textToSpeech = null
         }
@@ -466,7 +557,7 @@ class GokuVoiceManager(
             scope.launch {
                 delay(280L)
                 if (!isDestroyed && sessionGeneration.get() == expectedGen) {
-                    startListening(isContinuousWindow = true)
+                    startListeningInternal(isContinuousWindow = true, resetRetry = true)
                 }
             }
         } else {
@@ -489,6 +580,7 @@ class GokuVoiceManager(
             }
             if (sessionGeneration.get() == gen && !speechDetectedInCurrentTurn) {
                 stopListening()
+                onContinuousTimeout()
             }
         }
     }
@@ -502,7 +594,7 @@ class GokuVoiceManager(
         try {
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         speechRecognizer = null
     }
@@ -538,10 +630,36 @@ class GokuVoiceManager(
 
         override fun onError(error: Int) {
             if (sessionGeneration.get() != gen) return
+            isStartingListening = false
             cancelContinuousTimer()
             stopRecognizerInternal()
-            WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
+
             val wasContinuous = _status.value.engineState == VoiceEngineState.CONTINUOUS_LISTENING
+
+            // Auto-retry once on ERROR_RECOGNIZER_BUSY or ERROR_AUDIO after 250ms hardware settle
+            if (!isDestroyed && shouldRetryOnError(error, busyOrAudioRetriedInTurn)) {
+                busyOrAudioRetriedInTurn = true
+                // Keep WakeWordService paused during brief 250ms retry
+                WakeWordBridge.setCapturePaused(true, owner = voicePauseOwner)
+                _status.value = _status.value.copy(
+                    engineState = VoiceEngineState.IDLE,
+                    partialTranscript = "",
+                    audioLevel = 0f,
+                    continuousSecondsLeft = 0
+                )
+                mainHandler.postDelayed({
+                    if (!isDestroyed && sessionGeneration.get() == gen) {
+                        startListeningInternal(
+                            isContinuousWindow = wasContinuous,
+                            resetRetry = false
+                        )
+                    }
+                }, RETRY_DELAY_MS)
+                return
+            }
+
+            busyOrAudioRetriedInTurn = false
+            WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
             _status.value = _status.value.copy(
                 engineState = VoiceEngineState.IDLE,
                 partialTranscript = "",
@@ -553,6 +671,7 @@ class GokuVoiceManager(
             if (wasContinuous && (error == SpeechRecognizer.ERROR_NO_MATCH ||
                     error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
             ) {
+                onContinuousTimeout()
                 return
             }
 
@@ -560,7 +679,8 @@ class GokuVoiceManager(
                 SpeechRecognizer.ERROR_AUDIO -> "Mic audio record karne mein error aaya."
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission zaroori hai."
                 SpeechRecognizer.ERROR_NETWORK,
-                SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Voice recognition ke liye network issue aaya."
+                SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                    "Voice recognition ke liye network issue aaya (Offline speech pack check karein)."
                 SpeechRecognizer.ERROR_NO_MATCH,
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Kuch sunai nahi diya. Orb dabakar dobara boliye."
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Mic abhi busy hai, ek second baad try karein."
@@ -571,6 +691,8 @@ class GokuVoiceManager(
 
         override fun onResults(results: Bundle?) {
             if (sessionGeneration.get() != gen) return
+            isStartingListening = false
+            busyOrAudioRetriedInTurn = false
             cancelContinuousTimer()
             stopRecognizerInternal()
             WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
@@ -622,8 +744,94 @@ class GokuVoiceManager(
 
     companion object {
         private const val HINDI_LOCALE_TAG = "hi-IN"
+        private const val INDIA_ENGLISH_TAG = "en-IN"
         val HINDI_LOCALE: Locale = Locale.forLanguageTag(HINDI_LOCALE_TAG)
+        val INDIA_ENGLISH_LOCALE: Locale = Locale.forLanguageTag(INDIA_ENGLISH_TAG)
+
+        const val MIC_HANDOFF_DELAY_MS = 180L
+        const val RETRY_DELAY_MS = 250L
         private const val START_LISTEN_DEBOUNCE_MS = 300L
         const val CONTINUOUS_WINDOW_SECONDS = 6
+
+        fun isDeviceOffline(context: Context): Boolean {
+            return try {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    ?: return true
+                val activeNetwork = cm.activeNetwork ?: return true
+                val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return true
+                !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        fun buildRecognitionIntent(preferOffline: Boolean): Intent {
+            return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                )
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, HINDI_LOCALE_TAG)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, HINDI_LOCALE_TAG)
+                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    2200L
+                )
+                if (preferOffline) {
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                }
+            }
+        }
+
+        fun shouldRetryOnError(errorCode: Int, alreadyRetried: Boolean): Boolean {
+            if (alreadyRetried) return false
+            return errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                errorCode == SpeechRecognizer.ERROR_AUDIO
+        }
+
+        fun selectBestSupportedLocale(checkLanguage: (Locale) -> Int): TtsLocaleSelection {
+            val hiResult = checkLanguage(HINDI_LOCALE)
+            if (hiResult != TextToSpeech.LANG_MISSING_DATA &&
+                hiResult != TextToSpeech.LANG_NOT_SUPPORTED
+            ) {
+                return TtsLocaleSelection(
+                    locale = HINDI_LOCALE,
+                    isHindi = true,
+                    notice = null
+                )
+            }
+
+            val enInResult = checkLanguage(INDIA_ENGLISH_LOCALE)
+            if (enInResult != TextToSpeech.LANG_MISSING_DATA &&
+                enInResult != TextToSpeech.LANG_NOT_SUPPORTED
+            ) {
+                return TtsLocaleSelection(
+                    locale = INDIA_ENGLISH_LOCALE,
+                    isHindi = false,
+                    notice = "Hindi (hi-IN) voice pack missing; using English (en-IN) TTS fallback."
+                )
+            }
+
+            val fallbackDefault = Locale.getDefault()
+            val defaultResult = checkLanguage(fallbackDefault)
+            if (defaultResult != TextToSpeech.LANG_MISSING_DATA &&
+                defaultResult != TextToSpeech.LANG_NOT_SUPPORTED
+            ) {
+                return TtsLocaleSelection(
+                    locale = fallbackDefault,
+                    isHindi = false,
+                    notice = "Hindi & en-IN TTS missing; using ${fallbackDefault.displayName} fallback."
+                )
+            }
+
+            return TtsLocaleSelection(
+                locale = fallbackDefault,
+                isHindi = false,
+                notice = "Using system default TTS engine fallback."
+            )
+        }
     }
 }

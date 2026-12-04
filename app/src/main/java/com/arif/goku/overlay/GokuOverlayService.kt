@@ -1,5 +1,6 @@
 package com.arif.goku.overlay
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -17,6 +18,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -26,6 +28,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.arif.goku.CrashShield
 import com.example.MainActivity
 import com.example.R
 import kotlinx.coroutines.CoroutineScope
@@ -213,12 +216,23 @@ class GokuOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        ensureNotificationChannel()
+        try {
+            ensureNotificationChannel()
+        } catch (t: Throwable) {
+            Log.w(TAG, "ensureNotificationChannel failed in onCreate", t)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_OVERLAY) {
             OverlayBridge.emitCommand(OverlayCommand.USER_STOPPED)
+            OverlayBridge.setRunning(false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (CrashShield.isSafeModeActive(applicationContext)) {
+            Log.w(TAG, "Safe Mode active: skipping GokuOverlayService startup.")
             OverlayBridge.setRunning(false)
             stopSelf()
             return START_NOT_STICKY
@@ -230,8 +244,9 @@ class GokuOverlayService : Service() {
             return START_NOT_STICKY
         }
 
-        val notification = buildForegroundNotification()
         try {
+            ensureNotificationChannel()
+            val notification = buildForegroundNotification()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
                     NOTIFICATION_ID,
@@ -241,14 +256,25 @@ class GokuOverlayService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-        } catch (_: Throwable) {
+            attachOverlayViewIfNeeded()
+            OverlayBridge.setRunning(true)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "GokuOverlayService startForeground blocked (SecurityException)", e)
+            OverlayBridge.setRunning(false)
+            stopSelf()
+            return START_NOT_STICKY
+        } catch (t: Throwable) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                t is ForegroundServiceStartNotAllowedException
+            ) {
+                Log.w(TAG, "GokuOverlayService startForeground disallowed in background", t)
+            } else {
+                Log.e(TAG, "GokuOverlayService startup error", t)
+            }
             OverlayBridge.setRunning(false)
             stopSelf()
             return START_NOT_STICKY
         }
-
-        attachOverlayViewIfNeeded()
-        OverlayBridge.setRunning(true)
 
         if (!observersStarted) {
             observersStarted = true
@@ -982,6 +1008,7 @@ class GokuOverlayService : Service() {
     }
 
     companion object {
+        private const val TAG = "GokuOverlayService"
         private const val CHANNEL_ID = "goku_overlay_channel"
         private const val NOTIFICATION_ID = 2045
         private const val HIGHLIGHT_AUTO_DISMISS_MS = 8_000L
@@ -989,12 +1016,27 @@ class GokuOverlayService : Service() {
         const val EXTRA_TRIGGER_VOICE_LISTEN = "com.arif.goku.extra.TRIGGER_LISTEN"
 
         fun start(context: Context): Boolean {
+            if (CrashShield.isSafeModeActive(context)) {
+                Log.w(TAG, "GokuOverlayService.start skipped because CrashShield Safe Mode is active.")
+                return false
+            }
             if (!Settings.canDrawOverlays(context)) return false
             return try {
                 val intent = Intent(context, GokuOverlayService::class.java)
                 ContextCompat.startForegroundService(context, intent)
                 true
-            } catch (_: Throwable) {
+            } catch (e: SecurityException) {
+                Log.w(TAG, "GokuOverlayService.start SecurityException", e)
+                OverlayBridge.setRunning(false)
+                false
+            } catch (t: Throwable) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    t is ForegroundServiceStartNotAllowedException
+                ) {
+                    Log.w(TAG, "GokuOverlayService.start ForegroundServiceStartNotAllowedException", t)
+                } else {
+                    Log.w(TAG, "GokuOverlayService.start failed", t)
+                }
                 OverlayBridge.setRunning(false)
                 false
             }

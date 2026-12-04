@@ -2,6 +2,7 @@ package com.arif.goku.voice
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -30,6 +31,7 @@ import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.arif.goku.CrashShield
 import com.arif.goku.data.SecurePrefs
 import com.arif.goku.overlay.GokuOverlayService
 import com.arif.goku.overlay.OverlayBridge
@@ -225,12 +227,18 @@ class WakeWordService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        if (CrashShield.isSafeModeActive(applicationContext)) {
+            Log.w(TAG, "Safe Mode active: skipping WakeWordService initialization.")
+            initFailed = true
+            return
+        }
         try {
             securePrefs = SecurePrefs(applicationContext)
             smartContextManager = SmartContextManager(applicationContext, securePrefs)
             kwsModelManager = KwsModelManager(applicationContext)
             ensureNotificationChannel()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.e(TAG, "WakeWordService onCreate failed", t)
             initFailed = true
         }
     }
@@ -243,9 +251,19 @@ class WakeWordService : Service() {
         }
 
         if (intent?.action == ACTION_STOP_WAKE_WORD) {
-            if (::securePrefs.isInitialized) {
-                securePrefs.setWakeWordEnabled(false)
+            try {
+                if (::securePrefs.isInitialized) {
+                    securePrefs.setWakeWordEnabled(false)
+                }
+            } catch (_: Throwable) {
             }
+            WakeWordBridge.setServiceRunning(false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (CrashShield.isSafeModeActive(applicationContext)) {
+            WakeWordBridge.setServiceRunning(false)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -258,8 +276,9 @@ class WakeWordService : Service() {
             return START_NOT_STICKY
         }
 
-        val notification = buildForegroundNotification("Listening for \"Hey Goku\" & \"Goku Stop\"")
         try {
+            ensureNotificationChannel()
+            val notification = buildForegroundNotification("Listening for \"Hey Goku\" & \"Goku Stop\"")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 startForeground(
                     NOTIFICATION_ID,
@@ -269,16 +288,24 @@ class WakeWordService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-        } catch (_: Throwable) {
-            WakeWordBridge.setServiceRunning(false)
-            stopSelf()
-            return START_NOT_STICKY
+            acquirePartialWakeLock()
+            WakeWordBridge.setServiceRunning(true)
+            startAudioCaptureLoop()
+            return START_STICKY
+        } catch (e: SecurityException) {
+            Log.w(TAG, "WakeWordService startForeground blocked (SecurityException)", e)
+        } catch (t: Throwable) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                t is ForegroundServiceStartNotAllowedException
+            ) {
+                Log.w(TAG, "WakeWordService startForeground disallowed in background", t)
+            } else {
+                Log.e(TAG, "WakeWordService onStartCommand failure", t)
+            }
         }
-
-        acquirePartialWakeLock()
-        WakeWordBridge.setServiceRunning(true)
-        startAudioCaptureLoop()
-        return START_STICKY
+        WakeWordBridge.setServiceRunning(false)
+        stopSelf()
+        return START_NOT_STICKY
     }
 
     @SuppressLint("MissingPermission")
@@ -815,6 +842,10 @@ class WakeWordService : Service() {
         const val ACTION_STOP_WAKE_WORD = "com.arif.goku.action.STOP_WAKE_WORD"
 
         fun start(context: Context): Boolean {
+            if (CrashShield.isSafeModeActive(context)) {
+                Log.w(TAG, "WakeWordService.start skipped because CrashShield Safe Mode is active.")
+                return false
+            }
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
                 PackageManager.PERMISSION_GRANTED
             ) {
@@ -824,7 +855,17 @@ class WakeWordService : Service() {
                 val intent = Intent(context, WakeWordService::class.java)
                 ContextCompat.startForegroundService(context, intent)
                 true
-            } catch (_: Exception) {
+            } catch (e: SecurityException) {
+                Log.w(TAG, "WakeWordService.start blocked by SecurityException", e)
+                false
+            } catch (t: Throwable) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    t is ForegroundServiceStartNotAllowedException
+                ) {
+                    Log.w(TAG, "WakeWordService.start blocked by ForegroundServiceStartNotAllowedException", t)
+                } else {
+                    Log.w(TAG, "WakeWordService.start failed", t)
+                }
                 false
             }
         }

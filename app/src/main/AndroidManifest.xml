@@ -75,6 +75,7 @@
     </queries>
 
     <application
+        android:name="com.arif.goku.GokuApplication"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"

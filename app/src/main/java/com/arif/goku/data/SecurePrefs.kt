@@ -7,6 +7,7 @@ import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
 
 data class GokuUserSettings(
     val hasApiKey: Boolean = false,
@@ -72,21 +73,54 @@ data class GokuUserSettings(
 class SecurePrefs(context: Context) {
 
     private val appContext = context.applicationContext
-    private val prefs: SharedPreferences = createEncryptedPrefs(appContext)
+    @Volatile
+    private var prefs: SharedPreferences = createEncryptedPrefs(appContext)
 
-    private val _settingsFlow = MutableStateFlow(readSnapshot())
+    private val _settingsFlow = MutableStateFlow(readSnapshotSafely())
     val settingsFlow: StateFlow<GokuUserSettings> = _settingsFlow.asStateFlow()
+
+    private fun readSnapshotSafely(): GokuUserSettings {
+        return try {
+            readSnapshot()
+        } catch (_: Throwable) {
+            clearCorruptedPrefsFile(appContext)
+            prefs = try {
+                buildEncryptedPrefs(appContext)
+            } catch (_: Throwable) {
+                appContext.getSharedPreferences(PREFS_FALLBACK_FILE_NAME, Context.MODE_PRIVATE)
+            }
+            try {
+                readSnapshot()
+            } catch (_: Throwable) {
+                GokuUserSettings()
+            }
+        }
+    }
 
     private fun createEncryptedPrefs(context: Context): SharedPreferences {
         return try {
             buildEncryptedPrefs(context)
-        } catch (_: Exception) {
-            context.deleteSharedPreferences(PREFS_FILE_NAME)
+        } catch (_: Throwable) {
+            clearCorruptedPrefsFile(context)
             try {
                 buildEncryptedPrefs(context)
-            } catch (_: Exception) {
-                context.getSharedPreferences(PREFS_FILE_NAME, Context.MODE_PRIVATE)
+            } catch (_: Throwable) {
+                clearCorruptedPrefsFile(context)
+                context.getSharedPreferences(PREFS_FALLBACK_FILE_NAME, Context.MODE_PRIVATE)
             }
+        }
+    }
+
+    private fun clearCorruptedPrefsFile(context: Context) {
+        try {
+            context.deleteSharedPreferences(PREFS_FILE_NAME)
+        } catch (_: Throwable) {
+        }
+        try {
+            val sharedPrefsDir = File(context.applicationInfo.dataDir, "shared_prefs")
+            File(sharedPrefsDir, "$PREFS_FILE_NAME.xml").takeIf { it.exists() }?.delete()
+            File(sharedPrefsDir, "$PREFS_FILE_NAME.xml.bak").takeIf { it.exists() }?.delete()
+        } catch (_: Throwable) {
         }
     }
 
@@ -546,6 +580,7 @@ class SecurePrefs(context: Context) {
 
     companion object {
         private const val PREFS_FILE_NAME = "goku_agent_secure_prefs"
+        private const val PREFS_FALLBACK_FILE_NAME = "goku_agent_fallback_prefs"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_MODEL = "gemini_model"
         private const val KEY_CONTINUOUS_LISTENING = "continuous_listening_enabled"

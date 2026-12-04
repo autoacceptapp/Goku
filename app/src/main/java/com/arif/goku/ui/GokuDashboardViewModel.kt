@@ -11,6 +11,7 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.arif.goku.CrashShield
 import com.arif.goku.accessibility.GokuAccessibilityService
 import com.arif.goku.action.ActionExecutionResult
 import com.arif.goku.action.ActionExecutor
@@ -192,7 +193,10 @@ data class DashboardUiState(
     val isAnalyzingCamera: Boolean = false,
     val lastCameraObservation: String? = null,
     val previewMiniApp: MiniAppBuildResult? = null,
-    val recentMiniApps: List<File> = emptyList()
+    val recentMiniApps: List<File> = emptyList(),
+    val crashBannerMessage: String? = null,
+    val isSafeModeActive: Boolean = false,
+    val isLiveVoiceMode: Boolean = false
 )
 
 class GokuDashboardViewModel(application: Application) : AndroidViewModel(application) {
@@ -327,7 +331,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     val voiceManager: GokuVoiceManager = GokuVoiceManager(
         context = appContext,
         scope = viewModelScope,
-        isContinuousModeEnabled = { securePrefs.isContinuousListeningEnabled() },
+        isContinuousModeEnabled = { _uiState.value.isLiveVoiceMode || securePrefs.isContinuousListeningEnabled() },
         isEmergencyStopPhrase = { safetyGuard.isEmergencyStopCommand(it) },
         onEmergencyStopHeard = { phrase ->
             triggerEmergencyStop("Voice kill switch heard: \"$phrase\"")
@@ -340,7 +344,13 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
             }
         },
         onVoiceError = { errorMsg ->
+            if (_uiState.value.isLiveVoiceMode && !voiceManager.status.value.isTtsReady) {
+                _uiState.update { it.copy(isLiveVoiceMode = false) }
+            }
             showBanner(errorMsg)
+        },
+        onContinuousTimeout = {
+            _uiState.update { it.copy(isLiveVoiceMode = false) }
         }
     )
 
@@ -470,22 +480,58 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     private val autoExecutedHabitsLastMs = ConcurrentHashMap<String, Long>()
 
     init {
-        localAdbManager.startMdnsDiscovery()
-        observeOverlayBridge()
-        observePhase3Bridges()
-        observePhase5Bridges()
-        observePhase6Bridges()
-        observePhase7Bridges()
-        observePhase8Personas()
-        observeAutonomyReadiness()
-        restorePersistedChatHistory()
-        refreshSystemStatuses()
-        startAutonomyHeartbeat()
-        if (securePrefs.isWakeWordEnabled() && hasPermission(Manifest.permission.RECORD_AUDIO)) {
-            WakeWordService.start(appContext)
+        val crashReport = CrashShield.getCrashReport(appContext)
+        if (crashReport.hasRecoveredCrash) {
+            val banner = if (crashReport.isSafeModeActive) {
+                "Safe Mode Active (Crash Loop Guard): ${crashReport.summary}"
+            } else {
+                "Recovered from previous crash: ${crashReport.summary}"
+            }
+            _uiState.update {
+                it.copy(
+                    crashBannerMessage = banner,
+                    isSafeModeActive = crashReport.isSafeModeActive
+                )
+            }
+            val traceSnippet = crashReport.stackTrace.lines().take(5).joinToString("\n")
+            appendMessage(
+                sender = ChatSender.SYSTEM,
+                text = "[CrashShield Diagnostic]\n$banner\n$traceSnippet",
+                isAlert = true
+            )
         }
-        if (securePrefs.isDreamModeEnabled()) {
-            DreamModeScheduler.scheduleOvernight(appContext)
+
+        initSafely("mDNS discovery") { localAdbManager.startMdnsDiscovery() }
+        initSafely("overlay bridge") { observeOverlayBridge() }
+        initSafely("phase3 bridges") { observePhase3Bridges() }
+        initSafely("phase5 bridges") { observePhase5Bridges() }
+        initSafely("phase6 bridges") { observePhase6Bridges() }
+        initSafely("phase7 bridges") { observePhase7Bridges() }
+        initSafely("phase8 personas") { observePhase8Personas() }
+        initSafely("autonomy readiness") { observeAutonomyReadiness() }
+        initSafely("chat history") { restorePersistedChatHistory() }
+        initSafely("system status") { refreshSystemStatuses() }
+        initSafely("autonomy heartbeat") { startAutonomyHeartbeat() }
+
+        if (!crashReport.isSafeModeActive) {
+            initSafely("wake word service") {
+                if (securePrefs.isWakeWordEnabled() && hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                    WakeWordService.start(appContext)
+                }
+            }
+            initSafely("dream mode scheduler") {
+                if (securePrefs.isDreamModeEnabled()) {
+                    DreamModeScheduler.scheduleOvernight(appContext)
+                }
+            }
+        }
+    }
+
+    private inline fun initSafely(stepName: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            CrashShield.recordNonFatal(appContext, "Init[$stepName]", t)
         }
     }
 
@@ -774,6 +820,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
                             localAdbManager.probeLocalTcpip5555()
                         }
                         if (settings.autoOverlayStartEnabled &&
+                            !CrashShield.isSafeModeActive(appContext) &&
                             Settings.canDrawOverlays(appContext) &&
                             !OverlayBridge.isOverlayRunning.value &&
                             !userManuallyStoppedOverlay
@@ -909,6 +956,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         }
 
         if (overlayGranted &&
+            !CrashShield.isSafeModeActive(appContext) &&
             securePrefs.isFullAutonomyEnabled() &&
             securePrefs.isAutoOverlayStartEnabled() &&
             !OverlayBridge.isOverlayRunning.value &&
@@ -957,9 +1005,20 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun onMicPermissionResult(granted: Boolean) {
-        _uiState.update { it.copy(hasMicPermission = granted) }
+        _uiState.update {
+            it.copy(
+                hasMicPermission = granted,
+                isLiveVoiceMode = if (granted) it.isLiveVoiceMode else false
+            )
+        }
         if (granted) {
-            showBanner("Microphone permission granted! Orb dabakar Hindi mein baat karein.")
+            showBanner(
+                if (_uiState.value.isLiveVoiceMode) {
+                    "Microphone granted! Live Voice Mode active — boliye."
+                } else {
+                    "Microphone permission granted! Orb dabakar Hindi mein baat karein."
+                }
+            )
             voiceManager.startListening(isContinuousWindow = false)
         } else {
             showBanner("Microphone permission denied. Aap text input se bhi Goku se baat kar sakte hain.")
@@ -972,6 +1031,43 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         if (grantedCount > 0) {
             showBanner("$grantedCount permission(s) updated.")
         }
+    }
+
+    fun toggleLiveVoiceMode(requestMicPermission: () -> Unit) {
+        if (_uiState.value.isLiveVoiceMode) {
+            _uiState.update { it.copy(isLiveVoiceMode = false) }
+            voiceManager.emergencyStop()
+            showBanner("Live Voice Mode band kar diya gaya hai.")
+            return
+        }
+
+        safetyGuard.clearEmergencyFlag()
+        if (!_uiState.value.hasMicPermission) {
+            _uiState.update { it.copy(isLiveVoiceMode = true) }
+            requestMicPermission()
+            return
+        }
+
+        _uiState.update { it.copy(isLiveVoiceMode = true) }
+        voiceManager.startListening(isContinuousWindow = false)
+        showBanner("Live Voice Mode ON — Lagatar Hindi/English baat karein.")
+    }
+
+    fun dismissCrashBanner() {
+        CrashShield.dismissCrashBanner(appContext)
+        _uiState.update { it.copy(crashBannerMessage = null) }
+    }
+
+    fun exitSafeModeAndDismissBanner() {
+        CrashShield.exitSafeMode(appContext)
+        _uiState.update {
+            it.copy(
+                crashBannerMessage = null,
+                isSafeModeActive = false
+            )
+        }
+        refreshSystemStatuses()
+        showBanner("Safe Mode exited — Autonomous services resumed.")
     }
 
     fun onOrbTapped(requestMicPermission: () -> Unit) {
@@ -990,6 +1086,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         if (currentVoice == VoiceEngineState.LISTENING ||
             currentVoice == VoiceEngineState.CONTINUOUS_LISTENING
         ) {
+            _uiState.update { it.copy(isLiveVoiceMode = false) }
             voiceManager.stopListening()
             return
         }
@@ -1030,6 +1127,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
             it.copy(
                 isThinking = false,
                 isExecutingAction = false,
+                isLiveVoiceMode = false,
                 transientBanner = "Emergency Stop: Sab kuch turant rok diya gaya hai."
             )
         }
@@ -1157,7 +1255,11 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         }
 
         // 5. Phase 4 Hybrid 3-Tier BrainRouter (Tier 1 Offline Reflex -> Tier 2 LiteRT-LM -> Tier 3 Online Gemini + Memory Vault)
-        routeThroughHybridBrain(text, speakReply = fromVoice || voiceStatus.value.isHindiTtsReady)
+        routeThroughHybridBrain(
+            userText = text,
+            speakReply = fromVoice || _uiState.value.isLiveVoiceMode ||
+                voiceStatus.value.isTtsReady || voiceStatus.value.isHindiTtsReady
+        )
     }
 
     private fun routeThroughHybridBrain(userText: String, speakReply: Boolean) {
