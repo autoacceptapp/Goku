@@ -514,10 +514,12 @@ class WakeWordService : Service() {
     }
 
     private fun computeAcousticFeatures(samples: ShortArray, count: Int): Pair<Double, Double> {
+        val safeCount = count.coerceAtMost(samples.size)
+        if (safeCount <= 0) return 0.0 to 0.0
         var sumSquares = 0.0
         var zeroCrossings = 0
         var prev = samples[0].toInt()
-        for (i in 0 until count) {
+        for (i in 0 until safeCount) {
             val current = samples[i].toInt()
             sumSquares += current.toDouble() * current.toDouble()
             if ((current >= 0 && prev < 0) || (current < 0 && prev >= 0)) {
@@ -525,8 +527,8 @@ class WakeWordService : Service() {
             }
             prev = current
         }
-        val rms = sqrt(sumSquares / count.coerceAtLeast(1))
-        val zcr = zeroCrossings.toDouble() / count.coerceAtLeast(1)
+        val rms = sqrt(sumSquares / safeCount)
+        val zcr = zeroCrossings.toDouble() / safeCount
         return rms to zcr
     }
 
@@ -540,6 +542,10 @@ class WakeWordService : Service() {
 
         isVerifyingSpeech = true
         mainHandler.post {
+            if (WakeWordBridge.isCapturePaused.value || !isVerifyingSpeech || captureJob?.isActive != true) {
+                finishVerification()
+                return@post
+            }
             try {
                 cleanupVerifierRecognizer()
                 val recognizer = SpeechRecognizer.createSpeechRecognizer(applicationContext)
@@ -774,11 +780,16 @@ class WakeWordService : Service() {
     }
 
     override fun onDestroy() {
+        isVerifyingSpeech = false
         captureJob?.cancel()
         serviceScope.cancel()
-        mainHandler.post { cleanupVerifierRecognizer() }
         verifyTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         verifyTimeoutRunnable = null
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            cleanupVerifierRecognizer()
+        } else {
+            mainHandler.post { cleanupVerifierRecognizer() }
+        }
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {

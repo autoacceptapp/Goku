@@ -604,10 +604,12 @@ class ActionExecutor(
                 logDetail = "SmsManager service unavailable"
             )
             val parts = smsManager.divideMessage(body)
-            if (parts.size > 1) {
+            if (parts.isNullOrEmpty()) {
+                smsManager.sendTextMessage(phoneNumber, null, body, null, null)
+            } else if (parts.size > 1) {
                 smsManager.sendMultipartTextMessage(phoneNumber, null, parts, null, null)
             } else {
-                smsManager.sendTextMessage(phoneNumber, null, body, null, null)
+                smsManager.sendTextMessage(phoneNumber, null, parts[0], null, null)
             }
             ActionExecutionResult(
                 success = true,

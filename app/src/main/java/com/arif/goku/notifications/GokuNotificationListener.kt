@@ -12,6 +12,7 @@ import com.arif.goku.system.FocusShieldRuntime
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -98,11 +99,13 @@ class GokuNotificationListener : NotificationListenerService() {
             postTime = sbn.postTime
         )
 
-        val current = _recentNotifications.value.toMutableList()
-        // Deduplicate identical consecutive title+text from the same app
-        current.removeAll { it.packageName == item.packageName && it.title == item.title && it.text == item.text }
-        current.add(0, item)
-        _recentNotifications.value = current.take(MAX_RECENT_NOTIFICATIONS)
+        _recentNotifications.update { existing ->
+            val current = existing.toMutableList()
+            // Deduplicate identical consecutive title+text from the same app
+            current.removeAll { it.packageName == item.packageName && it.title == item.title && it.text == item.text }
+            current.add(0, item)
+            current.take(MAX_RECENT_NOTIFICATIONS)
+        }
     }
 
     private fun classify(pkg: String, title: String, text: String): NotificationCategory {

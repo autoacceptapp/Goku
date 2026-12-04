@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -72,6 +74,7 @@ class LocalAdbManager(
     private val pairingClient = AdbWirelessPairingClient(crypto)
     private val protocolClient = AdbProtocolClient(crypto)
     private val adbScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val probeMutex = Mutex()
 
     @Volatile
     private var lastAutoBridgedPort: Int = -1
@@ -255,66 +258,68 @@ class LocalAdbManager(
      * auto-reconnection via any mDNS-discovered Wireless Debugging TLS connect port -> `tcpip 5555`.
      */
     suspend fun probeLocalTcpip5555(): Boolean = withContext(Dispatchers.IO) {
-        _status.update {
-            it.copy(
-                state = LocalAdbState.PROBING,
-                statusDetail = "Checking ADB handshake on 127.0.0.1:5555…",
-                lastError = null
-            )
-        }
-
-        if (isLoopbackPortOpen(SecurePrefs.DEFAULT_ADB_PORT) &&
-            protocolClient.verifyConnection(SecurePrefs.DEFAULT_ADB_HOST, SecurePrefs.DEFAULT_ADB_PORT, useTls = false)
-        ) {
-            val granted = autoGrantSelfPermissions()
+        probeMutex.withLock {
             _status.update {
                 it.copy(
-                    state = LocalAdbState.CONNECTED,
-                    endpointLabel = "127.0.0.1:5555",
-                    permissionsAutoGranted = granted,
-                    statusDetail = if (granted) {
-                        "Connected to 127.0.0.1:5555 • Privileged permissions granted."
-                    } else {
-                        "Connected to 127.0.0.1:5555 • Ready for shell & Ghost Mode."
-                    },
+                    state = LocalAdbState.PROBING,
+                    statusDetail = "Checking ADB handshake on 127.0.0.1:5555…",
                     lastError = null
                 )
             }
-            return@withContext true
-        }
 
-        // Attempt auto-bridge if mDNS found an already-paired Wireless Debugging connect port
-        val discoveredConnect = _status.value.discoveredConnectPort
-            ?: securePrefs.getAdbConnectPort().toIntOrNull()
-        if (discoveredConnect != null && isLoopbackPortOpen(discoveredConnect)) {
-            val tcpipResult = protocolClient.switchToTcpip5555(SecurePrefs.DEFAULT_ADB_HOST, discoveredConnect)
-            if (tcpipResult.isSuccess) {
-                delay(900L)
-                if (protocolClient.verifyConnection(SecurePrefs.DEFAULT_ADB_HOST, SecurePrefs.DEFAULT_ADB_PORT, useTls = false)) {
-                    val granted = autoGrantSelfPermissions()
-                    _status.update {
-                        it.copy(
-                            state = LocalAdbState.CONNECTED,
-                            endpointLabel = "127.0.0.1:5555",
-                            permissionsAutoGranted = granted,
-                            statusDetail = "Auto-connected via TLS port $discoveredConnect -> 127.0.0.1:5555!",
-                            lastError = null
-                        )
+            if (isLoopbackPortOpen(SecurePrefs.DEFAULT_ADB_PORT) &&
+                protocolClient.verifyConnection(SecurePrefs.DEFAULT_ADB_HOST, SecurePrefs.DEFAULT_ADB_PORT, useTls = false)
+            ) {
+                val granted = autoGrantSelfPermissions()
+                _status.update {
+                    it.copy(
+                        state = LocalAdbState.CONNECTED,
+                        endpointLabel = "127.0.0.1:5555",
+                        permissionsAutoGranted = granted,
+                        statusDetail = if (granted) {
+                            "Connected to 127.0.0.1:5555 • Privileged permissions granted."
+                        } else {
+                            "Connected to 127.0.0.1:5555 • Ready for shell & Ghost Mode."
+                        },
+                        lastError = null
+                    )
+                }
+                return@withLock true
+            }
+
+            // Attempt auto-bridge if mDNS found an already-paired Wireless Debugging connect port
+            val discoveredConnect = _status.value.discoveredConnectPort
+                ?: securePrefs.getAdbConnectPort().toIntOrNull()
+            if (discoveredConnect != null && isLoopbackPortOpen(discoveredConnect)) {
+                val tcpipResult = protocolClient.switchToTcpip5555(SecurePrefs.DEFAULT_ADB_HOST, discoveredConnect)
+                if (tcpipResult.isSuccess) {
+                    delay(900L)
+                    if (protocolClient.verifyConnection(SecurePrefs.DEFAULT_ADB_HOST, SecurePrefs.DEFAULT_ADB_PORT, useTls = false)) {
+                        val granted = autoGrantSelfPermissions()
+                        _status.update {
+                            it.copy(
+                                state = LocalAdbState.CONNECTED,
+                                endpointLabel = "127.0.0.1:5555",
+                                permissionsAutoGranted = granted,
+                                statusDetail = "Auto-connected via TLS port $discoveredConnect -> 127.0.0.1:5555!",
+                                lastError = null
+                            )
+                        }
+                        return@withLock true
                     }
-                    return@withContext true
                 }
             }
-        }
 
-        _status.update {
-            it.copy(
-                state = LocalAdbState.DISCONNECTED,
-                endpointLabel = "127.0.0.1:5555",
-                statusDetail = "127.0.0.1:5555 closed. Enable Wireless Debugging and pair in Local ADB tab.",
-                lastError = null
-            )
+            _status.update {
+                it.copy(
+                    state = LocalAdbState.DISCONNECTED,
+                    endpointLabel = "127.0.0.1:5555",
+                    statusDetail = "127.0.0.1:5555 closed. Enable Wireless Debugging and pair in Local ADB tab.",
+                    lastError = null
+                )
+            }
+            false
         }
-        false
     }
 
     /**

@@ -24,6 +24,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
 data class CameraLookRequest(
@@ -52,6 +53,8 @@ class CameraVisionEngine(context: Context) {
 
     @Volatile
     private var activeLensIsFront: Boolean = false
+
+    private val bindGeneration = AtomicLong(0L)
 
     fun hasCameraPermission(): Boolean {
         return try {
@@ -91,13 +94,17 @@ class CameraVisionEngine(context: Context) {
             onStatus(false, "Camera permission granted nahi hai.")
             return
         }
+        val gen = bindGeneration.incrementAndGet()
         activeImageCapture = null
 
         try {
             val providerFuture = ProcessCameraProvider.getInstance(appContext)
             providerFuture.addListener(
                 {
-                    if (lifecycleOwner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+                    if (gen != bindGeneration.get() ||
+                        lifecycleOwner.lifecycle.currentState == Lifecycle.State.DESTROYED ||
+                        captureExecutor.isShutdown
+                    ) {
                         return@addListener
                     }
                     try {
@@ -242,6 +249,7 @@ class CameraVisionEngine(context: Context) {
     }
 
     fun unbindAll() {
+        bindGeneration.incrementAndGet()
         activeImageCapture = null
         try {
             activeProvider?.unbindAll()
@@ -265,6 +273,7 @@ class CameraVisionEngine(context: Context) {
         ): ByteArray? {
             val plane = image.planes.firstOrNull() ?: return null
             val buffer = plane.buffer
+            buffer.rewind()
             val rawBytes = ByteArray(buffer.remaining())
             buffer.get(rawBytes)
             val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null

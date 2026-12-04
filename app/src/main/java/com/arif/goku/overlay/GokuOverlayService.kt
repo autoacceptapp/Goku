@@ -54,7 +54,8 @@ enum class OverlayOrbState(val label: String, val glowHex: Int) {
 enum class OverlayCommand {
     TAP_ORB,
     EMERGENCY_STOP,
-    TOGGLE_TEACH
+    TOGGLE_TEACH,
+    USER_STOPPED
 }
 
 data class MistakeOverlayAlert(
@@ -217,6 +218,8 @@ class GokuOverlayService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_OVERLAY) {
+            OverlayBridge.emitCommand(OverlayCommand.USER_STOPPED)
+            OverlayBridge.setRunning(false)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -371,7 +374,10 @@ class GokuOverlayService : Service() {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                             putExtra(EXTRA_TRIGGER_VOICE_LISTEN, true)
                         }
-                        startActivity(openIntent)
+                        try {
+                            startActivity(openIntent)
+                        } catch (_: Throwable) {
+                        }
                     }
                     true
                 }
@@ -639,7 +645,7 @@ class GokuOverlayService : Service() {
     }
 
     private fun renderHabitSuggestionOverlay(suggestion: OverlayHabitSuggestion?) {
-        val wm = windowManager ?: return
+        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as? WindowManager) ?: return
         removeHabitSuggestionView(wm)
         if (suggestion == null) return
 

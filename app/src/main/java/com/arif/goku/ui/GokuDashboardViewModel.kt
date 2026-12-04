@@ -452,6 +452,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     private var lastSpokenHabitId: String? = null
     private var pendingBackupPassphrase: String = ""
     private var pendingCameraRequest: CameraLookRequest? = null
+    @Volatile
     private var userManuallyStoppedOverlay: Boolean = false
     private var lastSelfHealTimestampMs: Long = 0L
     private val autoExecutedHabitsLastMs = ConcurrentHashMap<String, Long>()
@@ -830,6 +831,9 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
                         } else {
                             startTeachMode()
                         }
+                    }
+                    OverlayCommand.USER_STOPPED -> {
+                        userManuallyStoppedOverlay = true
                     }
                 }
             }

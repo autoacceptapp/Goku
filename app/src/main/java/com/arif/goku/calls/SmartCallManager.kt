@@ -145,9 +145,13 @@ class SmartCallManager(
 
     private var countdownJob: Job? = null
     private var listenTimeoutJob: Job? = null
+    @Volatile
     private var autoAnswerSessionActive = false
+    @Volatile
     private var isCurrentSessionSimulation = false
+    @Volatile
     private var sessionAnsweredAtMs = 0L
+    @Volatile
     private var currentCallerIdentity: CallerIdentity? = null
     private val transcriptParts = java.util.concurrent.CopyOnWriteArrayList<String>()
 
@@ -565,13 +569,15 @@ class SmartCallManager(
                 .setStyle(NotificationCompat.BigTextStyle().bigText(summary.summaryHindi))
                 .setAutoCancel(true)
                 .build()
-            nm.notify(summary.timestamp.toInt(), notif)
+            val safeNotifId = NOTIFICATION_ID_BASE + ((summary.timestamp and 0x7FFF_FFFFL).toInt() % 10_000)
+            nm.notify(safeNotifId, notif)
         } catch (_: Exception) {
         }
     }
 
     companion object {
         private const val CALL_CHANNEL_ID = "goku_smart_call_channel"
+        private const val NOTIFICATION_ID_BASE = 6000
         private const val WAKE_PAUSE_OWNER = "smart_call"
 
         private val SPAM_PREFIXES = listOf("140", "+91140", "1600", "+911600", "1800")

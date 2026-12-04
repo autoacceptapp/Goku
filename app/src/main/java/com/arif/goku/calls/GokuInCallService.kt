@@ -60,6 +60,7 @@ object SmartCallBridge {
  */
 class GokuInCallService : InCallService() {
 
+    @Volatile
     private var activeCall: Call? = null
 
     private val callCallback = object : Call.Callback() {
