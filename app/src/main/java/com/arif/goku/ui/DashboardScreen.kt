@@ -178,6 +178,7 @@ fun DashboardScreen(
     val personas by viewModel.personas.collectAsStateWithLifecycle()
     val activePersona by viewModel.activePersona.collectAsStateWithLifecycle()
     val autonomyState by viewModel.autonomyState.collectAsStateWithLifecycle()
+    val diagnosticsReport by viewModel.diagnosticsReport.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     var textInput by remember { mutableStateOf("") }
@@ -897,6 +898,7 @@ fun DashboardScreen(
             uiState = uiState,
             userSettings = userSettings,
             autonomyState = autonomyState,
+            diagnosticsReport = diagnosticsReport,
             voiceStatus = voiceStatus,
             adbStatus = adbStatus,
             accessibilityActive = accessibilityActive,
@@ -946,9 +948,15 @@ fun DashboardScreen(
             onSaveApiKey = viewModel::saveApiKey,
             onClearApiKey = viewModel::clearApiKey,
             onSelectModel = viewModel::selectGeminiModel,
+            onSyncLatestGeminiModels = { viewModel.syncLatestGeminiModels(silentSuccessBanner = false) },
             onToggleSearchGrounding = viewModel::toggleGoogleSearchGrounding,
+            onToggleAllowMobileDataDownload = viewModel::toggleAllowMobileDataModelDownload,
+            onRunOneClickSetup = { viewModel.runOneClickLatestSetup() },
+            onVerifyAllConnections = viewModel::runFullDownloadAndConnectionCheck,
             onPickLocalLlmFile = { localLlmPickerLauncher.launch(arrayOf("*/*")) },
             onDownloadLocalLlm = viewModel::downloadOfflineLlmModel,
+            onDownloadOfflinePreset = viewModel::downloadOfflinePresetModel,
+            onVerifyOfflineLlm = viewModel::verifyOfflineLlmModel,
             onCancelLocalLlmDownload = viewModel::cancelOfflineLlmDownload,
             onDeleteLocalLlm = viewModel::deleteOfflineLlmModel,
             onToggleContinuous = viewModel::toggleContinuousListening,
@@ -1038,6 +1046,7 @@ fun DashboardScreen(
             onRunTermuxCommand = viewModel::requestTermuxCommand,
             onToggleWakeWord = viewModel::toggleWakeWord24x7,
             onDownloadKwsModel = viewModel::downloadKwsModel,
+            onVerifyKwsModel = viewModel::verifyKwsModel,
             onCancelKwsDownload = viewModel::cancelKwsDownload,
             onDeleteKwsModel = viewModel::deleteKwsModel,
             onToggleShortFastReply = viewModel::toggleShortFastReply,

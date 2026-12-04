@@ -27,6 +27,8 @@ data class GokuUserSettings(
     // Phase 4 settings
     val googleSearchGroundingEnabled: Boolean = true,
     val offlineLlmModelUrl: String = "",
+    val availableGeminiModels: List<String> = SecurePrefs.SUPPORTED_MODELS,
+    val allowMobileDataModelDownload: Boolean = true,
     val githubRepos: List<String> = SecurePrefs.DEFAULT_GITHUB_REPOS,
     val activeGithubRepo: String = SecurePrefs.DEFAULT_GITHUB_REPOS.first(),
     val hasGithubToken: Boolean = false,
@@ -119,8 +121,28 @@ class SecurePrefs(context: Context) {
             .ifBlank { DEFAULT_GEMINI_MODEL }
 
     fun saveGeminiModel(model: String) {
-        val valid = if (model in SUPPORTED_MODELS) model else DEFAULT_GEMINI_MODEL
+        val cleaned = model.trim()
+        val valid = if (GEMINI_MODEL_ID_REGEX.matches(cleaned)) cleaned else DEFAULT_GEMINI_MODEL
         prefs.edit().putString(KEY_GEMINI_MODEL, valid).apply()
+        refreshSnapshot()
+    }
+
+    fun getAvailableGeminiModels(): List<String> {
+        val raw = prefs.getString(KEY_AVAILABLE_GEMINI_MODELS, null)
+        if (raw.isNullOrBlank()) return SUPPORTED_MODELS
+        return raw.split("\n")
+            .map { it.trim() }
+            .filter { GEMINI_MODEL_ID_REGEX.matches(it) }
+            .distinct()
+            .ifEmpty { SUPPORTED_MODELS }
+    }
+
+    fun saveAvailableGeminiModels(models: List<String>) {
+        val cleaned = models.map { it.trim() }
+            .filter { GEMINI_MODEL_ID_REGEX.matches(it) }
+            .distinct()
+        if (cleaned.isEmpty()) return
+        prefs.edit().putString(KEY_AVAILABLE_GEMINI_MODELS, cleaned.joinToString("\n")).apply()
         refreshSnapshot()
     }
 
@@ -206,6 +228,14 @@ class SecurePrefs(context: Context) {
 
     fun saveOfflineLlmModelUrl(url: String) {
         prefs.edit().putString(KEY_OFFLINE_LLM_URL, url.trim()).apply()
+        refreshSnapshot()
+    }
+
+    fun isAllowMobileDataModelDownload(): Boolean =
+        prefs.getBoolean(KEY_ALLOW_MOBILE_DATA_MODEL_DOWNLOAD, true)
+
+    fun setAllowMobileDataModelDownload(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ALLOW_MOBILE_DATA_MODEL_DOWNLOAD, enabled).apply()
         refreshSnapshot()
     }
 
@@ -481,6 +511,8 @@ class SecurePrefs(context: Context) {
             focusDistractionPackages = getFocusDistractionPackages(),
             googleSearchGroundingEnabled = isGoogleSearchGroundingEnabled(),
             offlineLlmModelUrl = getOfflineLlmModelUrl(),
+            availableGeminiModels = getAvailableGeminiModels(),
+            allowMobileDataModelDownload = isAllowMobileDataModelDownload(),
             githubRepos = getGithubRepos(),
             activeGithubRepo = getActiveGithubRepo(),
             hasGithubToken = ghToken.isNotEmpty(),
@@ -527,6 +559,8 @@ class SecurePrefs(context: Context) {
         private const val KEY_FOCUS_PACKAGES = "focus_distraction_packages"
         private const val KEY_GOOGLE_SEARCH_GROUNDING = "google_search_grounding_enabled"
         private const val KEY_OFFLINE_LLM_URL = "offline_llm_model_url"
+        private const val KEY_AVAILABLE_GEMINI_MODELS = "available_gemini_models_list"
+        private const val KEY_ALLOW_MOBILE_DATA_MODEL_DOWNLOAD = "allow_mobile_data_model_download"
         private const val KEY_GITHUB_REPOS = "dev_github_repos"
         private const val KEY_ACTIVE_GITHUB_REPO = "dev_active_github_repo"
         private const val KEY_GITHUB_TOKEN = "dev_github_token"
@@ -568,10 +602,14 @@ class SecurePrefs(context: Context) {
         const val DEFAULT_ADB_HOST = "127.0.0.1"
         const val DEFAULT_ADB_PORT = 5555
 
+        private val GEMINI_MODEL_ID_REGEX = Regex("^[a-zA-Z0-9._-]{3,80}$")
+
         val SUPPORTED_MODELS = listOf(
+            "gemini-3-flash-preview",
             "gemini-2.5-flash",
             "gemini-2.5-flash-lite",
-            "gemini-2.0-flash"
+            "gemini-2.5-pro",
+            "gemini-flash-latest"
         )
 
         val DEFAULT_DISTRACTION_PACKAGES = setOf(

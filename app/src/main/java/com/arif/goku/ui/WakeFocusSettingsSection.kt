@@ -89,6 +89,7 @@ fun WakeFocusSettingsSection(
     onRequestMicPermission: () -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onDownloadKwsModel: () -> Unit,
+    onVerifyKwsModel: () -> Unit = {},
     onCancelKwsDownload: () -> Unit,
     onDeleteKwsModel: () -> Unit,
     onToggleShortFastReply: (Boolean) -> Unit,
@@ -231,10 +232,16 @@ fun WakeFocusSettingsSection(
                         .weight(1f)
                         .testTag("kws_download_model_button")
                 ) {
-                    Text(if (kwsModelState.hasOnnxFiles) "Re-Download Model" else "Download Offline KWS")
+                    Text(if (kwsModelState.hasOnnxFiles) "Update / Re-Download" else "1-Click Download Latest")
                 }
             }
-            if (kwsModelState.hasOnnxFiles) {
+            if (kwsModelState.hasOnnxFiles || kwsModelState.stage == KwsDownloadStage.ERROR) {
+                OutlinedButton(
+                    onClick = onVerifyKwsModel,
+                    modifier = Modifier.testTag("kws_verify_model_button")
+                ) {
+                    Text("Verify")
+                }
                 OutlinedButton(
                     onClick = onDeleteKwsModel,
                     modifier = Modifier.testTag("kws_delete_model_button")

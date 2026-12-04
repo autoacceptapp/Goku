@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WarningAmber
@@ -87,6 +89,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.arif.goku.adb.LocalAdbState
 import com.arif.goku.adb.LocalAdbStatus
+import com.arif.goku.brain.OfflineLlmEngine
 import com.arif.goku.brain.OfflineLlmStage
 import com.arif.goku.brain.OfflineLlmState
 import com.arif.goku.calls.SmartCallPhase
@@ -111,6 +114,8 @@ import com.arif.goku.system.FreezableAppInfo
 import com.arif.goku.system.GhostSettingType
 import com.arif.goku.system.LogcatDiagnosisReport
 import com.arif.goku.system.SmartContextState
+import com.arif.goku.system.SystemDiagnosticsReport
+import com.arif.goku.system.VerificationStatus
 import com.arif.goku.voice.KwsModelState
 import com.arif.goku.voice.VoiceUiStatus
 import com.arif.goku.worker.BackgroundTaskItem
@@ -133,6 +138,7 @@ fun SettingsSheet(
     uiState: DashboardUiState,
     userSettings: GokuUserSettings,
     autonomyState: AutonomyReadinessState = AutonomyReadinessState(),
+    diagnosticsReport: SystemDiagnosticsReport = SystemDiagnosticsReport(),
     voiceStatus: VoiceUiStatus,
     adbStatus: LocalAdbStatus,
     accessibilityActive: Boolean,
@@ -182,9 +188,15 @@ fun SettingsSheet(
     onSaveApiKey: (String) -> Unit,
     onClearApiKey: () -> Unit,
     onSelectModel: (String) -> Unit,
+    onSyncLatestGeminiModels: () -> Unit = {},
     onToggleSearchGrounding: (Boolean) -> Unit,
+    onToggleAllowMobileDataDownload: (Boolean) -> Unit = {},
+    onRunOneClickSetup: () -> Unit = {},
+    onVerifyAllConnections: () -> Unit = {},
     onPickLocalLlmFile: () -> Unit,
     onDownloadLocalLlm: (String) -> Unit,
+    onDownloadOfflinePreset: (String) -> Unit = {},
+    onVerifyOfflineLlm: () -> Unit = {},
     onCancelLocalLlmDownload: () -> Unit,
     onDeleteLocalLlm: () -> Unit,
     onToggleContinuous: (Boolean) -> Unit,
@@ -248,6 +260,7 @@ fun SettingsSheet(
     onRunTermuxCommand: (String) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onDownloadKwsModel: () -> Unit,
+    onVerifyKwsModel: () -> Unit = {},
     onCancelKwsDownload: () -> Unit,
     onDeleteKwsModel: () -> Unit,
     onToggleShortFastReply: (Boolean) -> Unit,
@@ -452,12 +465,19 @@ fun SettingsSheet(
                         userSettings = userSettings,
                         voiceStatus = voiceStatus,
                         offlineLlmState = offlineLlmState,
+                        diagnosticsReport = diagnosticsReport,
+                        onRunOneClickSetup = onRunOneClickSetup,
+                        onVerifyAllConnections = onVerifyAllConnections,
                         onSaveApiKey = onSaveApiKey,
                         onClearApiKey = onClearApiKey,
                         onSelectModel = onSelectModel,
+                        onSyncLatestGeminiModels = onSyncLatestGeminiModels,
                         onToggleSearchGrounding = onToggleSearchGrounding,
+                        onToggleAllowMobileDataDownload = onToggleAllowMobileDataDownload,
                         onPickLocalLlmFile = onPickLocalLlmFile,
                         onDownloadLocalLlm = onDownloadLocalLlm,
+                        onDownloadOfflinePreset = onDownloadOfflinePreset,
+                        onVerifyOfflineLlm = onVerifyOfflineLlm,
                         onCancelLocalLlmDownload = onCancelLocalLlmDownload,
                         onDeleteLocalLlm = onDeleteLocalLlm,
                         onToggleContinuous = onToggleContinuous,
@@ -577,6 +597,7 @@ fun SettingsSheet(
                         onRequestMicPermission = onRequestMicPermission,
                         onToggleWakeWord = onToggleWakeWord,
                         onDownloadKwsModel = onDownloadKwsModel,
+                        onVerifyKwsModel = onVerifyKwsModel,
                         onCancelKwsDownload = onCancelKwsDownload,
                         onDeleteKwsModel = onDeleteKwsModel,
                         onToggleShortFastReply = onToggleShortFastReply,
@@ -657,12 +678,19 @@ private fun BrainSettingsSection(
     userSettings: GokuUserSettings,
     voiceStatus: VoiceUiStatus,
     offlineLlmState: OfflineLlmState,
+    diagnosticsReport: SystemDiagnosticsReport,
+    onRunOneClickSetup: () -> Unit,
+    onVerifyAllConnections: () -> Unit,
     onSaveApiKey: (String) -> Unit,
     onClearApiKey: () -> Unit,
     onSelectModel: (String) -> Unit,
+    onSyncLatestGeminiModels: () -> Unit,
     onToggleSearchGrounding: (Boolean) -> Unit,
+    onToggleAllowMobileDataDownload: (Boolean) -> Unit,
     onPickLocalLlmFile: () -> Unit,
     onDownloadLocalLlm: (String) -> Unit,
+    onDownloadOfflinePreset: (String) -> Unit,
+    onVerifyOfflineLlm: () -> Unit,
     onCancelLocalLlmDownload: () -> Unit,
     onDeleteLocalLlm: () -> Unit,
     onToggleContinuous: (Boolean) -> Unit,
@@ -674,11 +702,134 @@ private fun BrainSettingsSection(
         mutableStateOf(userSettings.offlineLlmModelUrl)
     }
 
+    val isBusySetupOrCheck = diagnosticsReport.isDownloadingAll || diagnosticsReport.isChecking
+    val allGeminiModels = remember(userSettings.availableGeminiModels, userSettings.geminiModel) {
+        (userSettings.availableGeminiModels + SecurePrefs.SUPPORTED_MODELS + userSettings.geminiModel)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
+    // 0. 1-Click Latest Setup & Live Download/Connection Verifier
     SettingsCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.Key, contentDescription = null, tint = ArcCyan, modifier = Modifier.size(20.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(stringResource(R.string.settings_api_key_label), style = MaterialTheme.typography.titleSmall)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Filled.Verified, contentDescription = null, tint = ArcCyan, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("1-Click Latest Setup & Verify", style = MaterialTheme.typography.titleSmall)
+            }
+            if (diagnosticsReport.checkedAtMs > 0L) {
+                StatusPillMini(
+                    label = diagnosticsReport.downloadScoreLabel,
+                    color = if (diagnosticsReport.overallReady) EmeraldOnline else GokuAmber
+                )
+            }
+        }
+
+        Text(
+            text = if (diagnosticsReport.activeStepMessage.isNotBlank()) {
+                diagnosticsReport.activeStepMessage
+            } else {
+                diagnosticsReport.summaryMessage
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (diagnosticsReport.overallReady) EmeraldOnline else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        if (isBusySetupOrCheck) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = ArcCyan
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = onRunOneClickSetup,
+                enabled = !isBusySetupOrCheck,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("one_click_download_all_button")
+            ) {
+                Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("1-Click Latest")
+            }
+            OutlinedButton(
+                onClick = onVerifyAllConnections,
+                enabled = !isBusySetupOrCheck,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("verify_all_connections_button")
+            ) {
+                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Verify All")
+            }
+        }
+
+        if (diagnosticsReport.items.isNotEmpty()) {
+            HorizontalDivider(color = HudOutline)
+            diagnosticsReport.items.forEach { item ->
+                val itemColor = when (item.status) {
+                    VerificationStatus.VERIFIED_CONNECTED -> EmeraldOnline
+                    VerificationStatus.PARTIAL_WARNING -> GokuAmber
+                    VerificationStatus.MISSING_OR_FAILED -> CrimsonEmergency
+                    VerificationStatus.CHECKING -> ArcCyan
+                }
+                val itemBadge = when (item.status) {
+                    VerificationStatus.VERIFIED_CONNECTED -> "VERIFIED"
+                    VerificationStatus.PARTIAL_WARNING -> "CHECK"
+                    VerificationStatus.MISSING_OR_FAILED -> "MISSING"
+                    VerificationStatus.CHECKING -> "…"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(item.title, style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            text = item.detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    StatusPillMini(label = itemBadge, color = itemColor)
+                }
+            }
+        }
+    }
+
+    SettingsCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Key, contentDescription = null, tint = ArcCyan, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(R.string.settings_api_key_label), style = MaterialTheme.typography.titleSmall)
+            }
+            val gemCheck = diagnosticsReport.lastGeminiCheck
+            if (gemCheck != null) {
+                StatusPillMini(
+                    label = when {
+                        gemCheck.isApiKeyValid && gemCheck.latencyMs > 0 -> "LIVE ${gemCheck.latencyMs}ms"
+                        gemCheck.isApiKeyValid -> "VERIFIED"
+                        !gemCheck.hasApiKey -> "NO KEY"
+                        else -> "AUTH FAIL"
+                    },
+                    color = if (gemCheck.isApiKeyValid) EmeraldOnline else CrimsonEmergency
+                )
+            }
         }
 
         if (userSettings.hasApiKey) {
@@ -739,12 +890,26 @@ private fun BrainSettingsSection(
     }
 
     SettingsCard {
-        Text("Gemini Model & Grounding", style = MaterialTheme.typography.titleSmall)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Latest Gemini Models & Grounding", style = MaterialTheme.typography.titleSmall)
+            OutlinedButton(
+                onClick = onSyncLatestGeminiModels,
+                modifier = Modifier.testTag("sync_latest_gemini_models_button")
+            ) {
+                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Sync Latest", style = MaterialTheme.typography.labelMedium)
+            }
+        }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SecurePrefs.SUPPORTED_MODELS.forEach { model ->
+            allGeminiModels.forEach { model ->
                 FilterChip(
                     selected = userSettings.geminiModel == model,
                     onClick = { onSelectModel(model) },
@@ -785,13 +950,17 @@ private fun BrainSettingsSection(
         }
     }
 
-    // Phase 4: Offline Local AI (LiteRT-LM / MediaPipe Tasks GenAI)
+    // Phase 4 + Latest 1-Click Offline Local AI (LiteRT-LM / MediaPipe Tasks GenAI)
     SettingsCard {
         val llmPill = when (offlineLlmState.stage) {
-            OfflineLlmStage.READY -> "LOCAL AI READY" to EmeraldOnline
+            OfflineLlmStage.READY -> if (offlineLlmState.isVerified) {
+                "VERIFIED READY" to EmeraldOnline
+            } else {
+                "LOCAL AI READY" to EmeraldOnline
+            }
             OfflineLlmStage.DOWNLOADING -> "DOWNLOADING ${offlineLlmState.progressPercent}%" to ArcCyan
             OfflineLlmStage.IMPORTING -> "IMPORTING…" to ArcCyan
-            OfflineLlmStage.ERROR -> "ERROR" to CrimsonEmergency
+            OfflineLlmStage.ERROR -> "VERIFY/RETRY" to CrimsonEmergency
             OfflineLlmStage.NOT_INSTALLED -> "REFLEX ONLY" to GokuAmber
         }
         Row(
@@ -821,6 +990,75 @@ private fun BrainSettingsSection(
             )
         }
 
+        // Curated 1-Click Latest Open-Weight Models
+        Text(
+            text = "1-Click Latest Offline Models (Free HuggingFace LiteRT):",
+            style = MaterialTheme.typography.labelMedium,
+            color = ArcCyan
+        )
+        OfflineLlmEngine.CURATED_MODELS.forEach { preset ->
+            Surface(
+                color = ObsidianVoid.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, HudOutline)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(preset.title, style = MaterialTheme.typography.labelLarge)
+                            StatusPillMini(label = preset.badge, color = ArcCyan)
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = preset.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = { onDownloadOfflinePreset(preset.id) },
+                        enabled = offlineLlmState.stage != OfflineLlmStage.DOWNLOADING &&
+                            offlineLlmState.stage != OfflineLlmStage.IMPORTING,
+                        modifier = Modifier.testTag("offline_preset_${preset.id}_button")
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Get")
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Allow Mobile Data (4G/5G) Downloads", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = "Turn OFF to restrict large offline LLM downloads to Wi-Fi only.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = userSettings.allowMobileDataModelDownload,
+                onCheckedChange = onToggleAllowMobileDataDownload,
+                modifier = Modifier.testTag("allow_mobile_data_switch")
+            )
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = onPickLocalLlmFile,
@@ -832,10 +1070,16 @@ private fun BrainSettingsSection(
             ) {
                 Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Import .task / .litertlm")
+                Text("Import File")
             }
 
-            if (offlineLlmState.stage == OfflineLlmStage.READY) {
+            if (offlineLlmState.stage == OfflineLlmStage.READY || offlineLlmState.stage == OfflineLlmStage.ERROR) {
+                OutlinedButton(
+                    onClick = onVerifyOfflineLlm,
+                    modifier = Modifier.testTag("verify_offline_llm_button")
+                ) {
+                    Text("Verify")
+                }
                 OutlinedButton(
                     onClick = onDeleteLocalLlm,
                     modifier = Modifier.testTag("offline_llm_delete_button")
@@ -853,8 +1097,8 @@ private fun BrainSettingsSection(
         OutlinedTextField(
             value = modelUrlInput,
             onValueChange = { modelUrlInput = it },
-            label = { Text("Optional Wi-Fi HTTPS Model Link (.task/.litertlm)") },
-            placeholder = { Text("https://.../gemma-3-1b-it-int4.task") },
+            label = { Text("Custom HTTPS Model Link (.task/.litertlm)") },
+            placeholder = { Text("https://.../model.task") },
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
@@ -880,7 +1124,7 @@ private fun BrainSettingsSection(
             ) {
                 Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Download Model Over Wi-Fi")
+                Text("Download Custom Link")
             }
         }
     }

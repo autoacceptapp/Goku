@@ -87,7 +87,9 @@ import com.arif.goku.system.LogcatDoctor
 import com.arif.goku.system.PhoneDoctorReport
 import com.arif.goku.system.SmartContextManager
 import com.arif.goku.system.SmartContextState
+import com.arif.goku.system.SystemDiagnosticsReport
 import com.arif.goku.system.SystemPowerTools
+import com.arif.goku.system.SystemVerificationEngine
 import com.arif.goku.voice.GokuVoiceManager
 import com.arif.goku.voice.KwsModelManager
 import com.arif.goku.voice.KwsModelState
@@ -405,6 +407,15 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         securePrefs = securePrefs
     )
 
+    val systemVerificationEngine = SystemVerificationEngine(
+        securePrefs = securePrefs,
+        geminiClient = geminiClient,
+        offlineLlmEngine = offlineLlmEngine,
+        kwsModelManager = kwsModelManager,
+        localAdbManager = localAdbManager,
+        otaSkillSyncEngine = otaSkillSyncEngine
+    )
+
     val teachRecorder = TeachByExampleRecorder(
         selfPackageName = appContext.packageName,
         skillDao = gokuDatabase.skillDao(),
@@ -417,6 +428,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         securePrefs = securePrefs
     )
 
+    val diagnosticsReport: StateFlow<SystemDiagnosticsReport> = systemVerificationEngine.report
     val voiceStatus: StateFlow<VoiceUiStatus> = voiceManager.status
     val smartCallState: StateFlow<SmartCallUiState> = smartCallManager.state
     val callSummaries: StateFlow<List<CallSummaryEntity>> = smartCallManager.recentSummaries.stateIn(
@@ -1371,8 +1383,16 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     fun downloadKwsModel() {
         viewModelScope.launch {
             val res = kwsModelManager.downloadAndInstallModel()
+            refreshSystemStatuses()
             res.onSuccess { msg -> showBanner(msg) }
                 .onFailure { err -> showBanner(err.message ?: "KWS model download failed.") }
+        }
+    }
+
+    fun verifyKwsModel() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = kwsModelManager.verifyInstalledModel()
+            showBanner(res.statusMessage)
         }
     }
 
@@ -1429,7 +1449,8 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         }
         securePrefs.saveGeminiApiKey(trimmed)
         refreshSystemStatuses()
-        showBanner("Gemini API Key securely encrypted & saved!")
+        showBanner("Gemini API Key saved! Verifying & fetching latest models…")
+        syncLatestGeminiModels(silentSuccessBanner = false)
     }
 
     fun clearApiKey() {
@@ -1441,6 +1462,32 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     fun selectGeminiModel(model: String) {
         securePrefs.saveGeminiModel(model)
         showBanner("Active model set to $model")
+    }
+
+    fun syncLatestGeminiModels(silentSuccessBanner: Boolean = false) {
+        viewModelScope.launch {
+            val check = geminiClient.fetchLatestModelsAndVerify()
+            if (check.isApiKeyValid && !check.isSelectedModelAvailable) {
+                val recommended = check.availableModels.firstOrNull {
+                    it.contains("flash", ignoreCase = true)
+                } ?: check.availableModels.firstOrNull()
+                if (!recommended.isNullOrBlank()) {
+                    securePrefs.saveGeminiModel(recommended)
+                }
+            }
+            refreshSystemStatuses()
+            if (!silentSuccessBanner || !check.isApiKeyValid) {
+                showBanner(check.statusMessage)
+            }
+        }
+    }
+
+    fun toggleAllowMobileDataModelDownload(enabled: Boolean) {
+        securePrefs.setAllowMobileDataModelDownload(enabled)
+        showBanner(
+            if (enabled) "Mobile Data model downloads allowed (Wi-Fi + 4G/5G)."
+            else "Wi-Fi Only mode enabled for large model downloads."
+        )
     }
 
     fun toggleContinuousListening(enabled: Boolean) {
@@ -1796,10 +1843,67 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         val trimmed = url.trim()
         securePrefs.saveOfflineLlmModelUrl(trimmed)
         viewModelScope.launch {
-            val res = offlineLlmEngine.downloadModelOverWifi(trimmed)
+            val allowMobile = securePrefs.isAllowMobileDataModelDownload()
+            val res = offlineLlmEngine.downloadModel(
+                rawUrl = trimmed,
+                allowMobileData = allowMobile
+            )
             refreshSystemStatuses()
             res.onSuccess { msg -> showBanner(msg) }
                 .onFailure { err -> showBanner(err.message ?: "Local AI model download failed.") }
+        }
+    }
+
+    fun downloadOfflinePresetModel(presetId: String) {
+        viewModelScope.launch {
+            val allowMobile = securePrefs.isAllowMobileDataModelDownload()
+            val res = offlineLlmEngine.downloadPresetModel(
+                presetId = presetId,
+                allowMobileData = allowMobile
+            )
+            refreshSystemStatuses()
+            res.onSuccess { msg -> showBanner(msg) }
+                .onFailure { err -> showBanner(err.message ?: "Preset model download failed.") }
+        }
+    }
+
+    fun verifyOfflineLlmModel() {
+        viewModelScope.launch {
+            val res = offlineLlmEngine.verifyInstalledModel(testRuntimeLoad = true)
+            refreshSystemStatuses()
+            showBanner(res.statusMessage)
+        }
+    }
+
+    fun runFullDownloadAndConnectionCheck() {
+        viewModelScope.launch {
+            val ui = _uiState.value
+            val report = systemVerificationEngine.runFullDiagnostics(
+                testOfflineLlmLoad = true,
+                accessibilityActive = accessibilityActive.value,
+                hasOverlayPermission = ui.hasOverlayPermission,
+                hasMicPermission = ui.hasMicPermission,
+                isHindiTtsReady = voiceStatus.value.isHindiTtsReady
+            )
+            refreshSystemStatuses()
+            showBanner(report.summaryMessage)
+        }
+    }
+
+    fun runOneClickLatestSetup(presetId: String = OfflineLlmEngine.DEFAULT_PRESET_ID) {
+        viewModelScope.launch {
+            val ui = _uiState.value
+            val res = systemVerificationEngine.runOneClickLatestSetup(
+                offlinePresetId = presetId,
+                forceRedownloadModels = false,
+                accessibilityActive = accessibilityActive.value,
+                hasOverlayPermission = ui.hasOverlayPermission,
+                hasMicPermission = ui.hasMicPermission,
+                isHindiTtsReady = voiceStatus.value.isHindiTtsReady
+            )
+            refreshSystemStatuses()
+            res.onSuccess { report -> showBanner(report.summaryMessage) }
+                .onFailure { err -> showBanner(err.message ?: "1-Click Latest Setup failed.") }
         }
     }
 

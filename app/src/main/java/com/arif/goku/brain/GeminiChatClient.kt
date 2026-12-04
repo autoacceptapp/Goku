@@ -41,6 +41,18 @@ sealed class GeminiReplyResult {
     ) : GeminiReplyResult()
 }
 
+data class GeminiConnectionCheckResult(
+    val internetConnected: Boolean,
+    val transportLabel: String,
+    val hasApiKey: Boolean,
+    val isApiKeyValid: Boolean,
+    val isSelectedModelAvailable: Boolean,
+    val activeModel: String,
+    val availableModels: List<String>,
+    val latencyMs: Long = 0L,
+    val statusMessage: String
+)
+
 private data class ConversationTurn(
     val role: String, // "user" or "model"
     val text: String
@@ -86,6 +98,160 @@ class GeminiChatClient(
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    fun getNetworkTransportLabel(): String {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return "Offline"
+        val network = cm.activeNetwork ?: return "Offline"
+        val caps = cm.getNetworkCapabilities(network) ?: return "Offline"
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return "Offline"
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile Data"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            else -> "Online"
+        }
+    }
+
+    /**
+     * Verifies internet reachability, authenticates the saved Gemini API key against
+     * `v1beta/models`, fetches the latest `generateContent`-capable Gemini models into
+     * `SecurePrefs`, and confirms the active model endpoint responds cleanly.
+     */
+    suspend fun fetchLatestModelsAndVerify(): GeminiConnectionCheckResult = withContext(Dispatchers.IO) {
+        val transport = getNetworkTransportLabel()
+        val networkUp = isNetworkAvailable()
+        val apiKey = securePrefs.getGeminiApiKey()
+        val currentModel = securePrefs.getGeminiModel()
+
+        if (apiKey.isBlank()) {
+            return@withContext GeminiConnectionCheckResult(
+                internetConnected = networkUp,
+                transportLabel = transport,
+                hasApiKey = false,
+                isApiKeyValid = false,
+                isSelectedModelAvailable = false,
+                activeModel = currentModel,
+                availableModels = securePrefs.getAvailableGeminiModels(),
+                statusMessage = "Gemini API Key set nahi hai. Key paste karke Save karein."
+            )
+        }
+
+        if (!networkUp) {
+            return@withContext GeminiConnectionCheckResult(
+                internetConnected = false,
+                transportLabel = "Offline",
+                hasApiKey = true,
+                isApiKeyValid = false,
+                isSelectedModelAvailable = false,
+                activeModel = currentModel,
+                availableModels = securePrefs.getAvailableGeminiModels(),
+                statusMessage = "Internet offline hai — Gemini server se verify nahi ho paya."
+            )
+        }
+
+        val startMs = System.currentTimeMillis()
+        val listReq = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100")
+            .addHeader("x-goog-api-key", apiKey)
+            .get()
+            .build()
+
+        val call = httpClient.newCall(listReq)
+        inFlightCalls.add(call)
+        try {
+            call.execute().use { response ->
+                val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                val bodyString = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext GeminiConnectionCheckResult(
+                        internetConnected = true,
+                        transportLabel = transport,
+                        hasApiKey = true,
+                        isApiKeyValid = false,
+                        isSelectedModelAvailable = false,
+                        activeModel = currentModel,
+                        availableModels = securePrefs.getAvailableGeminiModels(),
+                        latencyMs = latency,
+                        statusMessage = mapHttpError(response.code, bodyString)
+                    )
+                }
+
+                val discovered = parseGenerateContentModels(bodyString)
+                val mergedModels = if (discovered.isNotEmpty()) {
+                    securePrefs.saveAvailableGeminiModels(discovered)
+                    discovered
+                } else {
+                    securePrefs.getAvailableGeminiModels()
+                }
+
+                val selectedAvailable = if (currentModel in mergedModels) {
+                    true
+                } else {
+                    verifySpecificModelEndpoint(apiKey, currentModel)
+                }
+
+                val msg = if (selectedAvailable) {
+                    "Connected (${latency}ms, $transport) • ${mergedModels.size} latest Gemini models synced • Active: $currentModel"
+                } else {
+                    "API Key valid (${latency}ms), lekin '$currentModel' unavailable hai — latest model select karein."
+                }
+
+                GeminiConnectionCheckResult(
+                    internetConnected = true,
+                    transportLabel = transport,
+                    hasApiKey = true,
+                    isApiKeyValid = true,
+                    isSelectedModelAvailable = selectedAvailable,
+                    activeModel = currentModel,
+                    availableModels = mergedModels,
+                    latencyMs = latency,
+                    statusMessage = msg
+                )
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: IOException) {
+            GeminiConnectionCheckResult(
+                internetConnected = true,
+                transportLabel = transport,
+                hasApiKey = true,
+                isApiKeyValid = false,
+                isSelectedModelAvailable = false,
+                activeModel = currentModel,
+                availableModels = securePrefs.getAvailableGeminiModels(),
+                statusMessage = "Gemini API timeout/network error: ${e.message ?: "unreachable"}"
+            )
+        } catch (e: Exception) {
+            GeminiConnectionCheckResult(
+                internetConnected = true,
+                transportLabel = transport,
+                hasApiKey = true,
+                isApiKeyValid = false,
+                isSelectedModelAvailable = false,
+                activeModel = currentModel,
+                availableModels = securePrefs.getAvailableGeminiModels(),
+                statusMessage = "Verification failed: ${e.message ?: "unknown error"}"
+            )
+        } finally {
+            inFlightCalls.remove(call)
+        }
+    }
+
+    private fun verifySpecificModelEndpoint(apiKey: String, modelId: String): Boolean {
+        val req = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$modelId")
+            .addHeader("x-goog-api-key", apiKey)
+            .get()
+            .build()
+        return try {
+            httpClient.newCall(req).execute().use { resp ->
+                resp.isSuccessful
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun cancelActiveRequest() {
@@ -546,6 +712,77 @@ class GeminiChatClient(
                 .replace(Regex("[*_`#~]+"), "")
                 .replace(Regex("\\s+"), " ")
                 .trim()
+        }
+
+        fun parseGenerateContentModels(rawJson: String): List<String> {
+            if (rawJson.isBlank()) return emptyList()
+            return try {
+                val root = JSONObject(rawJson)
+                val modelsArr = root.optJSONArray("models") ?: return emptyList()
+                val collected = mutableListOf<String>()
+                for (i in 0 until modelsArr.length()) {
+                    val obj = modelsArr.optJSONObject(i) ?: continue
+                    val fullName = obj.optString("name").trim()
+                    val shortId = fullName.removePrefix("models/").trim()
+                    if (!shortId.startsWith("gemini-", ignoreCase = true)) continue
+                    val lower = shortId.lowercase()
+                    if (lower.contains("embedding") ||
+                        lower.contains("imagen") ||
+                        lower.contains("veo") ||
+                        lower.contains("tts") ||
+                        lower.contains("aqa") ||
+                        lower.contains("robotics")
+                    ) {
+                        continue
+                    }
+                    val methods = obj.optJSONArray("supportedGenerationMethods")
+                    var supportsGenerate = false
+                    if (methods != null) {
+                        for (m in 0 until methods.length()) {
+                            if (methods.optString(m) == "generateContent") {
+                                supportsGenerate = true
+                                break
+                            }
+                        }
+                    }
+                    if (supportsGenerate) {
+                        collected.add(shortId)
+                    }
+                }
+                sortLatestGeminiModels(collected)
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        fun sortLatestGeminiModels(models: List<String>): List<String> {
+            val distinct = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            val versionRegex = Regex("^gemini-(\\d+)(?:\\.(\\d+))?")
+            return distinct.sortedWith { a, b ->
+                val al = a.lowercase()
+                val bl = b.lowercase()
+
+                fun score(id: String): Int {
+                    if (id == "gemini-flash-latest") return 2_900
+                    if (id == "gemini-pro-latest") return 2_850
+                    val m = versionRegex.find(id)
+                    val major = m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+                    val minor = m?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+                    var base = major * 1000 + minor * 100
+                    base += when {
+                        id.contains("flash-lite") -> 40
+                        id.contains("flash") -> 60
+                        id.contains("pro") -> 50
+                        else -> 20
+                    }
+                    if (!id.contains("exp") && !id.contains("001")) base += 10
+                    if (id.contains("preview")) base -= 2
+                    return base
+                }
+
+                val diff = score(bl) - score(al)
+                if (diff != 0) diff else al.compareTo(bl)
+            }.take(12)
         }
     }
 }

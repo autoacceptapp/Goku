@@ -13,10 +13,12 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -28,6 +30,21 @@ enum class KwsDownloadStage {
     ERROR
 }
 
+data class KwsVerificationResult(
+    val isDownloaded: Boolean,
+    val isIntegrityValid: Boolean,
+    val hasSherpaNativeBinding: Boolean,
+    val missingOrCorruptFiles: List<String> = emptyList(),
+    val totalSizeMb: Float = 0f,
+    val statusMessage: String
+)
+
+data class ResolvedKwsAsset(
+    val downloadUrl: String,
+    val expectedSizeBytes: Long? = null,
+    val versionTag: String = "kws-models"
+)
+
 data class KwsModelState(
     val stage: KwsDownloadStage = KwsDownloadStage.NOT_DOWNLOADED,
     val progressPercent: Int = 0,
@@ -36,6 +53,7 @@ data class KwsModelState(
     val modelDirPath: String = "",
     val hasOnnxFiles: Boolean = false,
     val hasSherpaNativeBinding: Boolean = false,
+    val isVerified: Boolean = false,
     val statusMessage: String = "Offline KWS model not downloaded yet (VAD fallback active)."
 )
 
@@ -137,13 +155,15 @@ class KwsModelManager(context: Context) {
                     stage = KwsDownloadStage.DOWNLOADING,
                     progressPercent = 0,
                     downloadedMb = 0f,
-                    statusMessage = "Downloading official Sherpa-ONNX KWS model (~5.4 MB)…"
+                    statusMessage = "Checking latest Sherpa-ONNX KWS release…"
                 )
             }
 
+            val resolved = resolveLatestKwsDownloadSpec()
+            val expectedTotalBytes = resolved.expectedSizeBytes
             val request = Request.Builder()
-                .url(OFFICIAL_KWS_MODEL_URL)
-                .header("User-Agent", "GokuAgent-Android/3.0")
+                .url(resolved.downloadUrl)
+                .header("User-Agent", "GokuAgent-Android/4.0")
                 .get()
                 .build()
 
@@ -154,9 +174,18 @@ class KwsModelManager(context: Context) {
                 if (!response.isSuccessful) {
                     throw IllegalStateException("GitHub release download failed (HTTP ${response.code}).")
                 }
+                val contentType = response.header("Content-Type").orEmpty().lowercase()
+                if (contentType.startsWith("text/html")) {
+                    throw IllegalStateException("GitHub returned HTML page instead of tar.bz2 archive.")
+                }
                 val body = response.body ?: throw IllegalStateException("Empty model download response.")
                 val contentLength = body.contentLength().coerceAtLeast(-1L)
-                val totalMb = if (contentLength > 0L) contentLength / (1024f * 1024f) else 5.4f
+                val denominatorBytes = when {
+                    contentLength > 0L -> contentLength
+                    expectedTotalBytes != null && expectedTotalBytes > 0L -> expectedTotalBytes
+                    else -> -1L
+                }
+                val totalMb = if (denominatorBytes > 0L) denominatorBytes / (1024f * 1024f) else 5.4f
 
                 body.byteStream().use { input ->
                     FileOutputStream(tempArchive).use { output ->
@@ -171,8 +200,8 @@ class KwsModelManager(context: Context) {
                             if (copied > MAX_ARCHIVE_BYTES) {
                                 throw SecurityException("Downloaded archive exceeded safety size cap.")
                             }
-                            val pct = if (contentLength > 0L) {
-                                ((copied * 100L) / contentLength).toInt().coerceIn(0, 99)
+                            val pct = if (denominatorBytes > 0L) {
+                                ((copied * 100L) / denominatorBytes).toInt().coerceIn(0, 99)
                             } else {
                                 ((copied * 100L) / (5_600_000L)).toInt().coerceIn(0, 95)
                             }
@@ -188,8 +217,25 @@ class KwsModelManager(context: Context) {
                                 }
                             }
                         }
+                        if (contentLength > 0L && copied != contentLength) {
+                            throw IllegalStateException(
+                                "Incomplete KWS archive ($copied / $contentLength bytes). Dobara try karein."
+                            )
+                        }
+                        if (expectedTotalBytes != null && expectedTotalBytes > 0L && copied != expectedTotalBytes) {
+                            throw IllegalStateException(
+                                "KWS archive size mismatch ($copied vs expected $expectedTotalBytes bytes)."
+                            )
+                        }
+                        if (copied < 512L * 1024L) {
+                            throw IllegalStateException("Downloaded KWS archive bahut chhota/corrupt hai.")
+                        }
                     }
                 }
+            }
+
+            if (!isBzip2MagicHeader(tempArchive)) {
+                throw IllegalStateException("Downloaded KWS file valid .tar.bz2 archive nahi hai.")
             }
 
             _state.update {
@@ -203,13 +249,16 @@ class KwsModelManager(context: Context) {
             extractTarBz2Safely(tempArchive, modelDir)
             writeKeywordsConfig(modelDir)
 
-            val refreshed = inspectCurrentState()
-            if (!refreshed.hasOnnxFiles) {
-                throw IllegalStateException("Extracted archive did not contain expected ONNX files.")
+            val verification = verifyInstalledModel()
+            if (!verification.isIntegrityValid) {
+                throw IllegalStateException(
+                    "Extracted KWS files incomplete: ${verification.missingOrCorruptFiles.joinToString(", ")}"
+                )
             }
 
-            _state.value = refreshed
-            Result.success("Sherpa-ONNX KWS model ready! Keywords configured: HEY GOKU & GOKU STOP.")
+            Result.success(
+                "Sherpa-ONNX KWS (${String.format(Locale.US, "%.1f", verification.totalSizeMb)} MB) downloaded & verified!"
+            )
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -296,19 +345,121 @@ class KwsModelManager(context: Context) {
         keywordsFile.writeText(content)
     }
 
+    /**
+     * Verifies ONNX weights, `tokens.txt`, and `keywords.txt` integrity cleanly (auto-repairing
+     * `keywords.txt` if missing while weights are valid).
+     */
+    fun verifyInstalledModel(): KwsVerificationResult {
+        val encoder = getEncoderFile()
+        val decoder = getDecoderFile()
+        val joiner = getJoinerFile()
+        val tokens = getTokensFile()
+        var keywords = getKeywordsFile()
+
+        val hasWeights = encoder != null && decoder != null && joiner != null && tokens != null
+        if (hasWeights && (keywords == null || !keywords.readText().contains("HEY_GOKU"))) {
+            runCatching { writeKeywordsConfig(modelDir) }
+            keywords = getKeywordsFile()
+        }
+
+        val issues = mutableListOf<String>()
+        if (encoder == null || encoder.length() < MIN_ONNX_ENCODER_BYTES) issues.add("encoder.onnx")
+        if (decoder == null || decoder.length() < MIN_ONNX_DECODER_BYTES) issues.add("decoder.onnx")
+        if (joiner == null || joiner.length() < MIN_ONNX_JOINER_BYTES) issues.add("joiner.onnx")
+        if (tokens == null || tokens.length() < 100L) issues.add("tokens.txt")
+        val kwText = runCatching { keywords?.readText().orEmpty() }.getOrDefault("")
+        if (keywords == null || !kwText.contains("HEY_GOKU") || !kwText.contains("GOKU_STOP")) {
+            issues.add("keywords.txt")
+        }
+
+        val sherpaAvailable = isSherpaOnnxClassAvailable()
+        val sizeMb = calculateDirSizeMb(modelDir)
+        val valid = issues.isEmpty()
+
+        val msg = when {
+            !hasWeights -> "KWS model not downloaded yet (AudioRecord VAD fallback active)."
+            valid && sherpaAvailable ->
+                "Verified (${String.format(Locale.US, "%.1f", sizeMb)} MB) • Sherpa-ONNX KWS active"
+            valid ->
+                "Weights Verified (${String.format(Locale.US, "%.1f", sizeMb)} MB) • Hybrid VAD + Offline KWS ready"
+            else ->
+                "KWS verification failed — corrupt/missing: ${issues.joinToString(", ")}"
+        }
+
+        _state.value = KwsModelState(
+            stage = when {
+                valid -> KwsDownloadStage.READY
+                hasWeights -> KwsDownloadStage.ERROR
+                else -> KwsDownloadStage.NOT_DOWNLOADED
+            },
+            progressPercent = if (valid) 100 else 0,
+            downloadedMb = if (hasWeights) sizeMb else 0f,
+            modelDirPath = modelDir.absolutePath,
+            hasOnnxFiles = valid,
+            hasSherpaNativeBinding = sherpaAvailable,
+            isVerified = valid,
+            statusMessage = msg
+        )
+
+        return KwsVerificationResult(
+            isDownloaded = hasWeights,
+            isIntegrityValid = valid,
+            hasSherpaNativeBinding = sherpaAvailable,
+            missingOrCorruptFiles = issues,
+            totalSizeMb = sizeMb,
+            statusMessage = msg
+        )
+    }
+
+    private fun resolveLatestKwsDownloadSpec(): ResolvedKwsAsset {
+        return try {
+            val req = Request.Builder()
+                .url(GITHUB_KWS_RELEASE_API)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "GokuAgent-Android/4.0")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return ResolvedKwsAsset(OFFICIAL_KWS_MODEL_URL)
+                }
+                val raw = resp.body?.string().orEmpty()
+                parseLatestKwsAssetJson(raw) ?: ResolvedKwsAsset(OFFICIAL_KWS_MODEL_URL)
+            }
+        } catch (_: Exception) {
+            ResolvedKwsAsset(OFFICIAL_KWS_MODEL_URL)
+        }
+    }
+
+    private fun isBzip2MagicHeader(file: File): Boolean {
+        if (!file.isFile || file.length() < 4L) return false
+        return try {
+            val head = ByteArray(3)
+            val n = FileInputStream(file).use { it.read(head) }
+            n == 3 && head[0] == 'B'.code.toByte() && head[1] == 'Z'.code.toByte() && head[2] == 'h'.code.toByte()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun inspectCurrentState(): KwsModelState {
         val encoder = getEncoderFile()
         val decoder = getDecoderFile()
         val joiner = getJoinerFile()
         val tokens = getTokensFile()
-        val ready = encoder != null && decoder != null && joiner != null && tokens != null
+        val keywords = getKeywordsFile()
+        val ready = encoder != null && encoder.length() >= MIN_ONNX_ENCODER_BYTES &&
+            decoder != null && decoder.length() >= MIN_ONNX_DECODER_BYTES &&
+            joiner != null && joiner.length() >= MIN_ONNX_JOINER_BYTES &&
+            tokens != null && tokens.length() >= 100L &&
+            keywords != null && keywords.length() > 10L
         val sherpaAvailable = isSherpaOnnxClassAvailable()
 
         val msg = when {
             ready && sherpaAvailable ->
-                "Sherpa-ONNX KWS Engine Ready (HEY GOKU & GOKU STOP offline)"
+                "Sherpa-ONNX KWS Engine Verified (HEY GOKU & GOKU STOP offline)"
             ready ->
-                "Sherpa-ONNX ONNX weights downloaded & ready (Hybrid AudioRecord VAD + Offline KWS mode)"
+                "Sherpa-ONNX ONNX weights verified & ready (Hybrid AudioRecord VAD + Offline KWS mode)"
             else ->
                 "Model not downloaded yet — using lightweight AudioRecord VAD + Offline Speech fallback."
         }
@@ -320,6 +471,7 @@ class KwsModelManager(context: Context) {
             modelDirPath = modelDir.absolutePath,
             hasOnnxFiles = ready,
             hasSherpaNativeBinding = sherpaAvailable,
+            isVerified = ready,
             statusMessage = msg
         )
     }
@@ -332,11 +484,49 @@ class KwsModelManager(context: Context) {
 
     companion object {
         const val KWS_DIR_NAME = "kws_model"
+        const val GITHUB_KWS_RELEASE_API =
+            "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/kws-models"
         const val OFFICIAL_KWS_MODEL_URL =
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"
         private const val MAX_ARCHIVE_BYTES = 18L * 1024L * 1024L
         private const val MAX_EXTRACTED_BYTES = 35L * 1024L * 1024L
+        private const val MIN_ONNX_ENCODER_BYTES = 50L * 1024L
+        private const val MIN_ONNX_DECODER_BYTES = 20L * 1024L
+        private const val MIN_ONNX_JOINER_BYTES = 5L * 1024L
         private val ALLOWED_MODEL_EXTENSIONS = listOf(".onnx", ".txt")
+
+        fun parseLatestKwsAssetJson(rawJson: String): ResolvedKwsAsset? {
+            if (rawJson.isBlank()) return null
+            return try {
+                val root = JSONObject(rawJson)
+                val assets = root.optJSONArray("assets") ?: return null
+                var fallbackCandidate: ResolvedKwsAsset? = null
+                val candidates = mutableListOf<Pair<String, ResolvedKwsAsset>>()
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val name = asset.optString("name").trim()
+                    val lower = name.lowercase()
+                    if (!lower.endsWith(".tar.bz2")) continue
+                    if (!lower.contains("kws-zipformer-gigaspeech")) continue
+                    val url = asset.optString("browser_download_url").trim()
+                    if (!url.startsWith("https://")) continue
+                    val size = asset.optLong("size", -1L).takeIf { it > 0L }
+                    val resolved = ResolvedKwsAsset(
+                        downloadUrl = url,
+                        expectedSizeBytes = size,
+                        versionTag = root.optString("tag_name", "kws-models")
+                    )
+                    if (lower.contains("3.3m")) {
+                        candidates.add(name to resolved)
+                    } else if (fallbackCandidate == null) {
+                        fallbackCandidate = resolved
+                    }
+                }
+                candidates.maxByOrNull { it.first }?.second ?: fallbackCandidate
+            } catch (_: Exception) {
+                null
+            }
+        }
 
         fun isSherpaOnnxClassAvailable(): Boolean {
             return try {
