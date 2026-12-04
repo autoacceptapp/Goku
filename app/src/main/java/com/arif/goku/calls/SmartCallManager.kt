@@ -482,32 +482,32 @@ class SmartCallManager(
             voiceDelegate.stopVoice()
             audioRouter.restoreNormalAudio()
 
-        val identity = currentCallerIdentity ?: CallerIdentity(
-            displayName = _state.value.callerName.ifBlank { "Unknown Caller" },
-            phoneNumber = _state.value.callerNumber,
-            isKnownContact = false,
-            isSpamSuspected = false
-        )
-        val transcript = transcriptParts.joinToString(" ").trim()
-        val durationSec = ((System.currentTimeMillis() - sessionAnsweredAtMs).coerceAtLeast(1_000L) / 1000L).toInt()
-        val ownerName = securePrefs.getSmartCallOwnerName()
+            val identity = currentCallerIdentity ?: CallerIdentity(
+                displayName = _state.value.callerName.ifBlank { "Unknown Caller" },
+                phoneNumber = _state.value.callerNumber,
+                isKnownContact = false,
+                isSpamSuspected = false
+            )
+            val transcript = transcriptParts.joinToString(" ").trim()
+            val durationSec = ((System.currentTimeMillis() - sessionAnsweredAtMs).coerceAtLeast(1_000L) / 1000L).toInt()
+            val ownerName = securePrefs.getSmartCallOwnerName()
 
-        val summaryHindi = if (transcript.isNotBlank()) {
-            "${identity.displayName} ka call aaya tha (Goku ne auto-answer kiya). Unhone kaha: \"$transcript\"."
-        } else {
-            "${identity.displayName} ka call aaya tha, Goku ne $ownerName ki taraf se greeting diya par caller ne koi voice message nahi chhoda."
-        }
+            val summaryHindi = if (transcript.isNotBlank()) {
+                "${identity.displayName} ka call aaya tha (Goku ne auto-answer kiya). Unhone kaha: \"$transcript\"."
+            } else {
+                "${identity.displayName} ka call aaya tha, Goku ne $ownerName ki taraf se greeting diya par caller ne koi voice message nahi chhoda."
+            }
 
-        val entity = CallSummaryEntity(
-            callerName = identity.displayName,
-            callerNumber = identity.phoneNumber.ifBlank { "Private / Hidden" },
-            transcript = transcript.ifBlank { "(No voice message recorded)" },
-            summaryHindi = summaryHindi,
-            isSpamOrUnknown = identity.isSpamSuspected || !identity.isKnownContact,
-            autoAnswered = true,
-            answerMode = (_state.value.activeAnswerMode ?: SmartCallAnswerMode.TELECOM_FALLBACK).name,
-            durationSeconds = durationSec
-        )
+            val entity = CallSummaryEntity(
+                callerName = identity.displayName,
+                callerNumber = identity.phoneNumber.ifBlank { "Private / Hidden" },
+                transcript = transcript.ifBlank { "(No voice message recorded)" },
+                summaryHindi = summaryHindi,
+                isSpamOrUnknown = identity.isSpamSuspected || !identity.isKnownContact,
+                autoAnswered = true,
+                answerMode = (_state.value.activeAnswerMode ?: SmartCallAnswerMode.TELECOM_FALLBACK).name,
+                durationSeconds = durationSec
+            )
 
             if (callerSpokeNow || wasSimulation) {
                 answerDelegate.endCallIfPossible(isTestSimulation = wasSimulation)
@@ -589,13 +589,8 @@ class SmartCallManager(
 
         fun isDefaultDialer(context: Context): Boolean {
             return try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val roleManager = context.getSystemService(Context.ROLE_SERVICE) as? RoleManager
-                    roleManager?.isRoleHeld(RoleManager.ROLE_DIALER) == true
-                } else {
-                    val telecom = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
-                    telecom?.defaultDialerPackage == context.packageName
-                }
+                val roleManager = context.getSystemService(Context.ROLE_SERVICE) as? RoleManager
+                roleManager?.isRoleHeld(RoleManager.ROLE_DIALER) == true
             } catch (_: Exception) {
                 false
             }
@@ -603,18 +598,11 @@ class SmartCallManager(
 
         fun createRequestDialerRoleIntent(context: Context): Intent? {
             return try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val roleManager = context.getSystemService(Context.ROLE_SERVICE) as? RoleManager
-                    if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_DIALER)) {
-                        roleManager.createRequestRoleIntent(RoleManager.ROLE_DIALER)
-                    } else {
-                        null
-                    }
+                val roleManager = context.getSystemService(Context.ROLE_SERVICE) as? RoleManager
+                if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_DIALER)) {
+                    roleManager.createRequestRoleIntent(RoleManager.ROLE_DIALER)
                 } else {
-                    @Suppress("DEPRECATION")
-                    Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).apply {
-                        putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, context.packageName)
-                    }
+                    null
                 }
             } catch (_: Exception) {
                 null

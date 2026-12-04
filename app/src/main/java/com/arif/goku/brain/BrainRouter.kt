@@ -14,6 +14,7 @@ import com.arif.goku.system.FocusShieldManager
 import com.arif.goku.vision.CameraVisionEngine
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
+import java.util.Locale
 
 enum class ActiveBrainTier(val badgeText: String) {
     ONLINE_GEMINI("ONLINE (Gemini)"),
@@ -552,7 +553,7 @@ class BrainRouter(
             if (hour !in 0..23 || minute !in 0..59) return null
             if (meridiem == "pm" && hour in 1..11) hour += 12
             if (meridiem == "am" && hour == 12) hour = 0
-            return String.format("%02d:%02d", hour, minute)
+            return String.format(Locale.US, "%02d:%02d", hour, minute)
         }
 
         private val TERMUX_CMD_REGEX = Regex(

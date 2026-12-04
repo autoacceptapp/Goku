@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -407,7 +408,7 @@ class DefaultBackgroundTaskExecutor(
                 val cleaned = cleanAppCacheDirectory()
                 onProgress(90, "Cleanup poora ho gaya…")
                 Result.success(
-                    "Background File Cleanup complete: ${cleaned.first} temporary files (${String.format("%.1f", cleaned.second)} KB) saaf kar di gayi hain."
+                    "Background File Cleanup complete: ${cleaned.first} temporary files (${String.format(Locale.US, "%.1f", cleaned.second)} KB) saaf kar di gayi hain."
                 )
             }
 

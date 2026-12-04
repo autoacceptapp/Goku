@@ -104,7 +104,6 @@ import com.arif.goku.system.FocusShieldState
 import com.arif.goku.system.FreezableAppInfo
 import com.arif.goku.system.GhostSettingType
 import com.arif.goku.system.LogcatDiagnosisReport
-import com.arif.goku.system.PhoneDoctorReport
 import com.arif.goku.system.SmartContextState
 import com.arif.goku.voice.KwsModelState
 import com.arif.goku.voice.VoiceUiStatus

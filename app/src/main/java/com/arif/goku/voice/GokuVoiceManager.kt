@@ -583,8 +583,8 @@ class GokuVoiceManager(
     }
 
     companion object {
-        val HINDI_LOCALE: Locale = Locale("hi", "IN")
         private const val HINDI_LOCALE_TAG = "hi-IN"
+        val HINDI_LOCALE: Locale = Locale.forLanguageTag(HINDI_LOCALE_TAG)
         private const val START_LISTEN_DEBOUNCE_MS = 300L
         const val CONTINUOUS_WINDOW_SECONDS = 6
     }

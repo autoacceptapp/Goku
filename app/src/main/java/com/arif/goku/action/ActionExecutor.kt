@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.net.URLEncoder
+import java.util.Locale
 
 enum class ExecutionEngine(val badge: String) {
     LOCAL_ADB("ADB 127.0.0.1:5555"),
@@ -197,7 +198,7 @@ class ActionExecutor(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             withContext(Dispatchers.Main) { appContext.startActivity(intent) }
-            val formatted = String.format("%02d:%02d", hour, minute)
+            val formatted = String.format(Locale.US, "%02d:%02d", hour, minute)
             ActionExecutionResult(
                 true,
                 ExecutionEngine.ANDROID_INTENT,

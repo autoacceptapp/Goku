@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import com.arif.goku.action.ActionJsonParser
 import com.arif.goku.action.GokuActionType
 import com.arif.goku.adb.AdbCrypto
@@ -203,5 +205,12 @@ class ExampleUnitTest {
         val parsed = ActionJsonParser.parse(raw)
         assertEquals(GokuActionType.FOCUS_MODE, parsed.action?.type)
         assertEquals(true, parsed.action?.enabled)
+    }
+
+    @Test
+    fun readAppNameFromContext() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val appName = context.getString(R.string.app_name)
+        assertEquals("GokuAgent", appName)
     }
 }

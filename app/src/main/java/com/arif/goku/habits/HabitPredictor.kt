@@ -189,7 +189,7 @@ class HabitPredictor(
         return try {
             val pm = appContext.packageManager
             val info = pm.getApplicationInfo(packageName, 0)
-            pm.getApplicationLabel(info)?.toString()?.trim().takeIf { !it.isNullOrBlank() }
+            pm.getApplicationLabel(info).toString().trim().takeIf { it.isNotBlank() }
                 ?: packageName.substringAfterLast('.')
         } catch (_: Exception) {
             packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }

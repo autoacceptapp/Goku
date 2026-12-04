@@ -63,6 +63,7 @@ import com.example.ui.theme.GokuAmber
 import com.example.ui.theme.HudOutline
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.TextSecondary
+import java.util.Locale
 
 /**
  * Phase 3 Wake & Focus Settings Tab:
@@ -206,7 +207,7 @@ fun WakeFocusSettingsSection(
                     .testTag("kws_download_progress_bar")
             )
             Text(
-                text = String.format("%.1f MB / %.1f MB", kwsModelState.downloadedMb, kwsModelState.totalMb),
+                text = String.format(Locale.US, "%.1f MB / %.1f MB", kwsModelState.downloadedMb, kwsModelState.totalMb),
                 style = MaterialTheme.typography.labelSmall,
                 color = ArcCyan
             )

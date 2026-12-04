@@ -13,16 +13,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CenterFocusStrong
-import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlaylistAddCheck
-import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.StopCircle
@@ -471,7 +471,7 @@ fun PilotAndQueueSettingsSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Filled.CompareArrows, contentDescription = null, tint = ArcCyan, modifier = Modifier.size(20.dp))
+                Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null, tint = ArcCyan, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Zero-Copy App Bridge", style = MaterialTheme.typography.titleSmall)
             }
@@ -493,7 +493,7 @@ fun PilotAndQueueSettingsSection(
                 .fillMaxWidth()
                 .testTag("zero_copy_quick_bill_button")
         ) {
-            Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+            Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text("Total Active Screen Bill -> Notes")
         }
@@ -510,7 +510,7 @@ fun PilotAndQueueSettingsSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Filled.PlaylistAddCheck, contentDescription = null, tint = ArcCyan, modifier = Modifier.size(20.dp))
+                Icon(Icons.AutoMirrored.Filled.PlaylistAddCheck, contentDescription = null, tint = ArcCyan, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Background Task Queue", style = MaterialTheme.typography.titleSmall)
             }

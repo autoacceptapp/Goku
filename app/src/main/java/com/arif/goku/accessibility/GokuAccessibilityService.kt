@@ -135,14 +135,14 @@ class GokuAccessibilityService : AccessibilityService() {
         }
 
         val typedText = if (eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
-            event.text?.joinToString(" ") { it?.toString().orEmpty() }?.trim().orEmpty()
+            event.text.joinToString(" ") { it?.toString().orEmpty() }.trim()
                 .ifBlank { sourceNode?.text?.toString()?.trim().orEmpty() }
         } else {
             ""
         }
 
         val eventTexts = buildList {
-            event.text?.forEach { cs ->
+            event.text.forEach { cs ->
                 val s = cs?.toString()?.trim().orEmpty()
                 if (s.isNotBlank()) add(s)
             }

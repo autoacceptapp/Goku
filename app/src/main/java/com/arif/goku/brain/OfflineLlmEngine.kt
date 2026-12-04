@@ -21,6 +21,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -129,7 +130,7 @@ class OfflineLlmEngine(context: Context) {
 
             val refreshed = inspectModelState()
             _state.value = refreshed
-            Result.success("Offline AI model '$safeName' (${String.format("%.1f", refreshed.modelSizeMb)} MB) ready!")
+            Result.success("Offline AI model '$safeName' (${String.format(Locale.US, "%.1f", refreshed.modelSizeMb)} MB) ready!")
         } catch (e: Exception) {
             _state.update {
                 it.copy(
@@ -348,7 +349,7 @@ class OfflineLlmEngine(context: Context) {
                 modelSizeMb = sizeMb,
                 progressPercent = 100,
                 isEngineLoaded = llmInference != null && loadedModelPath == file.absolutePath,
-                statusMessage = "Local AI Ready: ${file.name} (${String.format("%.1f", sizeMb)} MB)"
+                statusMessage = "Local AI Ready: ${file.name} (${String.format(Locale.US, "%.1f", sizeMb)} MB)"
             )
         } else {
             OfflineLlmState(

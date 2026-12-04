@@ -20,10 +20,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -274,7 +274,7 @@ fun GokuOrb(
             // Center adaptive icon
             val centerIcon = when {
                 isThinking -> Icons.Filled.Psychology
-                voiceState == VoiceEngineState.SPEAKING -> Icons.Filled.VolumeUp
+                voiceState == VoiceEngineState.SPEAKING -> Icons.AutoMirrored.Filled.VolumeUp
                 voiceState == VoiceEngineState.LISTENING ||
                     voiceState == VoiceEngineState.CONTINUOUS_LISTENING -> Icons.Filled.GraphicEq
                 else -> Icons.Filled.Mic

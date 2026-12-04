@@ -331,7 +331,7 @@ class GokuOverlayService : Service() {
         var initialTouchY = 0f
         var isDragging = false
 
-        orbView.setOnTouchListener { _: View, event: MotionEvent ->
+        orbView.setOnTouchListener { view: View, event: MotionEvent ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = windowParams.x
@@ -359,6 +359,7 @@ class GokuOverlayService : Service() {
 
                 MotionEvent.ACTION_UP -> {
                     if (!isDragging) {
+                        view.performClick()
                         OverlayBridge.emitCommand(OverlayCommand.TAP_ORB)
                         val openIntent = Intent(this, MainActivity::class.java).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -774,10 +775,8 @@ class GokuOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
 
         val overlayView = ScreenHighlighterOverlayView(this, boxes)

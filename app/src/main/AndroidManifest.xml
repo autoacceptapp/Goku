@@ -14,6 +14,9 @@
     <!-- Phase 2 Action, Notification & System Power Permissions -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-feature
+        android:name="android.hardware.telephony"
+        android:required="false" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
@@ -73,13 +76,11 @@
 
     <application
         android:allowBackup="false"
-        android:dataExtractionRules="@xml/data_extraction_rules"
-        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.MyApplication"
+        android:theme="@style/Theme.GokuAgent"
         android:usesCleartextTraffic="false">
 
         <!-- Optional GPU backends for MediaPipe / LiteRT-LM on-device inference -->
@@ -93,9 +94,8 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:label="@string/app_name"
             android:launchMode="singleTop"
-            android:theme="@style/Theme.MyApplication"
+            android:theme="@style/Theme.GokuAgent"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -155,7 +155,7 @@
             android:exported="false"
             android:launchMode="singleTop"
             android:showWhenLocked="true"
-            android:theme="@style/Theme.MyApplication"
+            android:theme="@style/Theme.GokuAgent"
             android:turnScreenOn="true" />
 
         <!-- Phase 3 24x7 Offline Wake Word Foreground Microphone Service -->
