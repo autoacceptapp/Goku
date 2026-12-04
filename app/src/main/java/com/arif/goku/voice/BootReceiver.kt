@@ -8,9 +8,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.arif.goku.data.SecurePrefs
+import com.arif.goku.overlay.GokuOverlayService
+import com.arif.goku.worker.DreamModeScheduler
 import com.example.MainActivity
 import com.example.R
 
@@ -38,11 +42,27 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
 
+        if (prefs.isDreamModeEnabled()) {
+            DreamModeScheduler.scheduleOvernight(appContext)
+        }
+
+        if (prefs.isFullAutonomyEnabled() &&
+            prefs.isAutoOverlayStartEnabled() &&
+            Settings.canDrawOverlays(appContext)
+        ) {
+            runCatching { GokuOverlayService.start(appContext) }
+        }
+
         if (!prefs.isWakeWordEnabled()) return
 
         val hasMic = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (!hasMic) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            postResumeWakeNotification(appContext)
+            return
+        }
 
         val started = WakeWordService.start(appContext)
         if (!started) {

@@ -75,6 +75,8 @@ import com.arif.goku.skills.SkillEngine
 import com.arif.goku.skills.SkillEngineUiState
 import com.arif.goku.skills.TeachByExampleRecorder
 import com.arif.goku.skills.TeachSessionState
+import com.arif.goku.system.AutonomyCoordinator
+import com.arif.goku.system.AutonomyReadinessState
 import com.arif.goku.system.FocusShieldManager
 import com.arif.goku.system.FocusShieldRuntime
 import com.arif.goku.system.FocusShieldState
@@ -120,6 +122,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 enum class ChatSender {
     USER,
@@ -438,13 +441,20 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     private val _isBackupBusy = MutableStateFlow(false)
     val isBackupBusy: StateFlow<Boolean> = _isBackupBusy.asStateFlow()
 
+    private val _autonomyState = MutableStateFlow(AutonomyReadinessState())
+    val autonomyState: StateFlow<AutonomyReadinessState> = _autonomyState.asStateFlow()
+
     private var activeChatJob: Job? = null
     private var activePilotJob: Job? = null
     private var activeSkillJob: Job? = null
+    private var activeAuxJob: Job? = null
     private var lastOrbTapMs: Long = 0L
     private var lastSpokenHabitId: String? = null
     private var pendingBackupPassphrase: String = ""
     private var pendingCameraRequest: CameraLookRequest? = null
+    private var userManuallyStoppedOverlay: Boolean = false
+    private var lastSelfHealTimestampMs: Long = 0L
+    private val autoExecutedHabitsLastMs = ConcurrentHashMap<String, Long>()
 
     init {
         localAdbManager.startMdnsDiscovery()
@@ -454,8 +464,10 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         observePhase6Bridges()
         observePhase7Bridges()
         observePhase8Personas()
+        observeAutonomyReadiness()
         restorePersistedChatHistory()
         refreshSystemStatuses()
+        startAutonomyHeartbeat()
         if (securePrefs.isWakeWordEnabled() && hasPermission(Manifest.permission.RECORD_AUDIO)) {
             WakeWordService.start(appContext)
         }
@@ -672,18 +684,94 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
             }
         }
 
-        // 6. Gentle periodic Habit Predictor scan every 5 minutes
+        // 6. Periodic Habit Predictor + Autopilot self-execution check every 5 minutes
         viewModelScope.launch {
             while (true) {
                 val suggestion = habitPredictor.evaluatePredictions()
-                if (suggestion != null && suggestion.id != lastSpokenHabitId &&
-                    voiceStatus.value.engineState == VoiceEngineState.IDLE &&
-                    !pilotState.value.isRunning
-                ) {
-                    lastSpokenHabitId = suggestion.id
-                    showBanner(suggestion.promptHindi)
+                if (suggestion != null) {
+                    val now = System.currentTimeMillis()
+                    val settings = settingsFlow.value
+                    val canAutoRun = AutonomyCoordinator.isHabitEligibleForAutoRun(
+                        suggestion = suggestion,
+                        nowMillis = now,
+                        lastAutoRunById = autoExecutedHabitsLastMs,
+                        fullAutonomyEnabled = settings.fullAutonomyEnabled,
+                        autoRunHabitsEnabled = settings.autoRunHabitsEnabled,
+                        safetyGuard = safetyGuard
+                    )
+                    val agentBusy = voiceStatus.value.engineState != VoiceEngineState.IDLE ||
+                        pilotState.value.isRunning ||
+                        _uiState.value.isThinking ||
+                        safetyState.value.pendingAction != null
+
+                    if (canAutoRun && !agentBusy) {
+                        runPredictedHabit(suggestion, isAutoPilot = true)
+                    } else if (suggestion.id != lastSpokenHabitId && !agentBusy) {
+                        lastSpokenHabitId = suggestion.id
+                        showBanner(suggestion.promptHindi)
+                    }
                 }
                 delay(5 * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun observeAutonomyReadiness() {
+        viewModelScope.launch {
+            combine(
+                adbStatus,
+                accessibilityActive,
+                isOverlayRunning,
+                notificationListenerActive,
+                settingsFlow
+            ) { _, _, _, _, _ -> Unit }.collect {
+                refreshAutonomyReadiness()
+            }
+        }
+    }
+
+    private fun refreshAutonomyReadiness() {
+        val ui = _uiState.value
+        val settings = settingsFlow.value
+        _autonomyState.value = AutonomyCoordinator.evaluateReadiness(
+            fullAutonomyEnabled = settings.fullAutonomyEnabled,
+            activeBrainTier = ui.activeBrainTier,
+            isAccessibilityActive = accessibilityActive.value,
+            hasOverlayPermission = ui.hasOverlayPermission,
+            isOverlayRunning = isOverlayRunning.value,
+            hasMicPermission = ui.hasMicPermission,
+            isAdbConnected = localAdbManager.isConnected,
+            isBatteryUnrestricted = ui.isBatteryUnrestricted,
+            hasCameraPermission = ui.hasCameraPermission,
+            isNotificationListenerActive = notificationListenerActive.value,
+            isDreamModeScheduled = settings.dreamModeEnabled,
+            lastSelfHealTimestampMs = lastSelfHealTimestampMs
+        )
+    }
+
+    private fun startAutonomyHeartbeat() {
+        viewModelScope.launch {
+            delay(15_000L)
+            while (true) {
+                val settings = settingsFlow.value
+                if (settings.fullAutonomyEnabled) {
+                    val smartCtx = smartContextManager.state.value
+                    if (!smartCtx.isLowBatteryMode) {
+                        if (settings.autoAdbSelfHealEnabled && !localAdbManager.isConnected) {
+                            localAdbManager.probeLocalTcpip5555()
+                        }
+                        if (settings.autoOverlayStartEnabled &&
+                            Settings.canDrawOverlays(appContext) &&
+                            !OverlayBridge.isOverlayRunning.value &&
+                            !userManuallyStoppedOverlay
+                        ) {
+                            GokuOverlayService.start(appContext)
+                        }
+                        lastSelfHealTimestampMs = System.currentTimeMillis()
+                        refreshAutonomyReadiness()
+                    }
+                }
+                delay(90_000L)
             }
         }
     }
@@ -804,6 +892,21 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
             )
         }
 
+        if (overlayGranted &&
+            securePrefs.isFullAutonomyEnabled() &&
+            securePrefs.isAutoOverlayStartEnabled() &&
+            !OverlayBridge.isOverlayRunning.value &&
+            !userManuallyStoppedOverlay
+        ) {
+            GokuOverlayService.start(appContext)
+        }
+
+        if (securePrefs.isDreamModeEnabled()) {
+            DreamModeScheduler.scheduleOvernight(appContext)
+        }
+
+        refreshAutonomyReadiness()
+
         if (lowBatteryHindiAlert != null) {
             showBanner(lowBatteryHindiAlert)
             appendMessage(ChatSender.SYSTEM, lowBatteryHindiAlert, isAlert = true)
@@ -814,9 +917,11 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
             habitPredictor.evaluatePredictions()
         }
 
-        if (!smartCtx.isLowBatteryMode) {
+        if (!smartCtx.isLowBatteryMode && securePrefs.isAutoAdbSelfHealEnabled()) {
             viewModelScope.launch {
                 localAdbManager.probeLocalTcpip5555()
+                lastSelfHealTimestampMs = System.currentTimeMillis()
+                refreshAutonomyReadiness()
             }
         }
     }
@@ -888,6 +993,8 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         activePilotJob = null
         activeSkillJob?.cancel()
         activeSkillJob = null
+        activeAuxJob?.cancel()
+        activeAuxJob = null
         universalPilot.cancel(reason)
         skillEngine.cancel(reason)
         if (teachRecorder.state.value.isRecording) {
@@ -1054,25 +1161,27 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         }
 
         activeChatJob = viewModelScope.launch {
-            val activeTierBefore = brainRouter.resolveActiveTier()
-            val snapshot = if (activeTierBefore == ActiveBrainTier.ONLINE_GEMINI) {
-                contextBrain.buildSnapshot(localAdbManager)
-            } else {
-                null
-            }
+            val routeResult = try {
+                val activeTierBefore = brainRouter.resolveActiveTier()
+                val snapshot = if (activeTierBefore == ActiveBrainTier.ONLINE_GEMINI) {
+                    contextBrain.buildSnapshot(localAdbManager)
+                } else {
+                    null
+                }
 
-            val routeResult = brainRouter.route(
-                userInput = userText,
-                liveContext = snapshot,
-                smartContextDirective = smartCtx.toGeminiStyleDirective(personaManager.getActivePersonaSafe())
-            )
-
-            _uiState.update {
-                it.copy(
-                    isThinking = false,
-                    brainStatus = geminiClient.checkBrainStatus(),
-                    activeBrainTier = brainRouter.resolveActiveTier()
+                brainRouter.route(
+                    userInput = userText,
+                    liveContext = snapshot,
+                    smartContextDirective = smartCtx.toGeminiStyleDirective(personaManager.getActivePersonaSafe())
                 )
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isThinking = false,
+                        brainStatus = geminiClient.checkBrainStatus(),
+                        activeBrainTier = brainRouter.resolveActiveTier()
+                    )
+                }
             }
 
             when (routeResult) {
@@ -1154,10 +1263,14 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         speakResult: Boolean,
         introReplyHindi: String = ""
     ) {
-        viewModelScope.launch {
+        activeAuxJob?.cancel()
+        activeAuxJob = viewModelScope.launch {
             _uiState.update { it.copy(isExecutingAction = true) }
-            val result = actionExecutor.execute(action)
-            _uiState.update { it.copy(isExecutingAction = false) }
+            val result = try {
+                actionExecutor.execute(action)
+            } finally {
+                _uiState.update { it.copy(isExecutingAction = false) }
+            }
 
             appendMessage(
                 sender = ChatSender.SYSTEM,
@@ -1480,16 +1593,87 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun toggleFloatingOverlay(enable: Boolean) {
+        userManuallyStoppedOverlay = !enable
         if (enable) {
             if (!Settings.canDrawOverlays(appContext)) {
                 showBanner("Pehle Overlay Permission grant karein.")
                 return
             }
-            GokuOverlayService.start(appContext)
-            showBanner("Floating Goku Orb active over all apps!")
+            val started = GokuOverlayService.start(appContext)
+            showBanner(
+                if (started) "Floating Goku Orb active over all apps!"
+                else "Floating Goku Orb start nahi ho paya. Overlay & Notification permissions check karein."
+            )
         } else {
             GokuOverlayService.stop(appContext)
             showBanner("Floating Goku Orb hidden.")
+        }
+        refreshAutonomyReadiness()
+    }
+
+    // --- Phase 11: Full Self-Independent Autonomy Controls ---
+
+    fun toggleFullAutonomy(enabled: Boolean) {
+        securePrefs.setFullAutonomyEnabled(enabled)
+        if (enabled) {
+            runAutonomySelfHealNow()
+        } else {
+            refreshAutonomyReadiness()
+            showBanner("Manual Control Mode active.")
+        }
+    }
+
+    fun toggleAutoRunHabits(enabled: Boolean) {
+        securePrefs.setAutoRunHabitsEnabled(enabled)
+        showBanner(
+            if (enabled) "Auto-Run Mature Habits enabled (5+ occurrences, safety-gated)."
+            else "Auto-Run Habits switched to suggestions only."
+        )
+    }
+
+    fun toggleAutoAdbSelfHeal(enabled: Boolean) {
+        securePrefs.setAutoAdbSelfHealEnabled(enabled)
+        if (enabled) {
+            probeLocalAdb()
+        } else {
+            showBanner("ADB auto-recovery paused.")
+        }
+    }
+
+    fun toggleAutoOverlayStart(enabled: Boolean) {
+        securePrefs.setAutoOverlayStartEnabled(enabled)
+        if (enabled && Settings.canDrawOverlays(appContext) && !OverlayBridge.isOverlayRunning.value) {
+            userManuallyStoppedOverlay = false
+            GokuOverlayService.start(appContext)
+        }
+        refreshAutonomyReadiness()
+    }
+
+    fun runAutonomySelfHealNow() {
+        viewModelScope.launch {
+            userManuallyStoppedOverlay = false
+            refreshSystemStatuses()
+            val adbOk = if (securePrefs.isAutoAdbSelfHealEnabled()) {
+                localAdbManager.probeLocalTcpip5555()
+            } else {
+                localAdbManager.isConnected
+            }
+            if (Settings.canDrawOverlays(appContext) &&
+                securePrefs.isAutoOverlayStartEnabled() &&
+                !OverlayBridge.isOverlayRunning.value
+            ) {
+                GokuOverlayService.start(appContext)
+            }
+            if (securePrefs.isDreamModeEnabled()) {
+                DreamModeScheduler.scheduleOvernight(appContext)
+            }
+            habitPredictor.evaluatePredictions()
+            lastSelfHealTimestampMs = System.currentTimeMillis()
+            refreshAutonomyReadiness()
+            val state = _autonomyState.value
+            val adbBadge = if (adbOk) "ADB Online" else "ADB Standby"
+            val summary = "Autopilot Self-Check complete: ${state.readinessPercent}% ready (${state.activeCount}/${state.totalChecks} active • $adbBadge)."
+            showBanner(summary)
         }
     }
 
@@ -1520,10 +1704,14 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun scanPhoneDoctor() {
+        if (_uiState.value.isScanningDoctor) return
         viewModelScope.launch {
             _uiState.update { it.copy(isScanningDoctor = true) }
-            val res = powerTools.runPhoneDoctorScan()
-            _uiState.update { it.copy(isScanningDoctor = false) }
+            val res = try {
+                powerTools.runPhoneDoctorScan()
+            } finally {
+                _uiState.update { it.copy(isScanningDoctor = false) }
+            }
             res.onSuccess { report ->
                 _uiState.update { it.copy(phoneDoctorReport = report) }
                 showBanner(report.summaryText)
@@ -1555,10 +1743,15 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun loadFreezableApps() {
+        if (_uiState.value.isLoadingApps) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingApps = true) }
-            val apps = powerTools.listThirdPartyApps()
-            _uiState.update { it.copy(freezableApps = apps, isLoadingApps = false) }
+            try {
+                val apps = powerTools.listThirdPartyApps()
+                _uiState.update { it.copy(freezableApps = apps) }
+            } finally {
+                _uiState.update { it.copy(isLoadingApps = false) }
+            }
         }
     }
 
@@ -1774,13 +1967,16 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
 
         activePilotJob = viewModelScope.launch {
             _uiState.update { it.copy(isExecutingAction = true) }
-            val outcome = universalPilot.runGoal(
-                goal = goal,
-                allowVisionFallback = securePrefs.isScreenVisionFallbackEnabled()
-            ) { stepLine ->
-                showBanner(stepLine)
+            val outcome = try {
+                universalPilot.runGoal(
+                    goal = goal,
+                    allowVisionFallback = securePrefs.isScreenVisionFallbackEnabled()
+                ) { stepLine ->
+                    showBanner(stepLine)
+                }
+            } finally {
+                _uiState.update { it.copy(isExecutingAction = false) }
             }
-            _uiState.update { it.copy(isExecutingAction = false) }
 
             val (summary, isAlert) = when (outcome) {
                 is PilotRunOutcome.Completed -> outcome.summaryHindi to false
@@ -1808,13 +2004,17 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
 
     fun runExplainScreen(question: String = "Goku, yeh screen par kya likha hai?") {
         closeSettings()
-        viewModelScope.launch {
+        activeAuxJob?.cancel()
+        activeAuxJob = viewModelScope.launch {
             _uiState.update { it.copy(isThinking = true) }
-            val res = screenCoPilot.explainCurrentScreen(
-                userQuestion = question,
-                allowVisionFallback = securePrefs.isScreenVisionFallbackEnabled()
-            )
-            _uiState.update { it.copy(isThinking = false) }
+            val res = try {
+                screenCoPilot.explainCurrentScreen(
+                    userQuestion = question,
+                    allowVisionFallback = securePrefs.isScreenVisionFallbackEnabled()
+                )
+            } finally {
+                _uiState.update { it.copy(isThinking = false) }
+            }
             res.onSuccess { explanation ->
                 appendMessage(ChatSender.GOKU, "[Screen Co-Pilot] $explanation")
                 voiceManager.speakHindi(explanation, reopenMicAfterSpeaking = true)
@@ -1829,10 +2029,14 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
 
     fun runAutoFillForm() {
         closeSettings()
-        viewModelScope.launch {
+        activeAuxJob?.cancel()
+        activeAuxJob = viewModelScope.launch {
             _uiState.update { it.copy(isExecutingAction = true) }
-            val res = screenCoPilot.autoFillCurrentForm()
-            _uiState.update { it.copy(isExecutingAction = false) }
+            val res = try {
+                screenCoPilot.autoFillCurrentForm()
+            } finally {
+                _uiState.update { it.copy(isExecutingAction = false) }
+            }
             res.onSuccess { msg ->
                 appendMessage(ChatSender.GOKU, "[Screen Co-Pilot] $msg")
                 showBanner(msg)
@@ -1848,13 +2052,17 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
 
     fun runZeroCopyBridge(command: String = "Screen par jo bill hai uska total karke Notes mein daal do") {
         closeSettings()
-        viewModelScope.launch {
+        activeAuxJob?.cancel()
+        activeAuxJob = viewModelScope.launch {
             _uiState.update { it.copy(isExecutingAction = true) }
-            val res = zeroCopyBridge.executeWorkflow(
-                userCommand = command,
-                allowVisionFallback = securePrefs.isScreenVisionFallbackEnabled()
-            )
-            _uiState.update { it.copy(isExecutingAction = false) }
+            val res = try {
+                zeroCopyBridge.executeWorkflow(
+                    userCommand = command,
+                    allowVisionFallback = securePrefs.isScreenVisionFallbackEnabled()
+                )
+            } finally {
+                _uiState.update { it.copy(isExecutingAction = false) }
+            }
             res.onSuccess { bridgeResult ->
                 appendMessage(
                     ChatSender.GOKU,
@@ -1972,9 +2180,14 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun runPredictedHabit(habit: PredictedHabitSuggestion) {
+    fun runPredictedHabit(habit: PredictedHabitSuggestion, isAutoPilot: Boolean = false) {
         habitPredictor.markExecuted(habit.id)
-        closeSettings()
+        if (isAutoPilot) {
+            autoExecutedHabitsLastMs[habit.id] = System.currentTimeMillis()
+        } else {
+            closeSettings()
+        }
+        val prefix = if (isAutoPilot) "[Autopilot] " else ""
         when (habit.actionType) {
             HabitActionType.APP_LAUNCH -> {
                 val launchIntent = appContext.packageManager.getLaunchIntentForPackage(habit.target)
@@ -1982,7 +2195,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
                     launchIntent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                     runCatching {
                         appContext.startActivity(launchIntent)
-                        val msg = "${habit.displayLabel} chalu kar diya hai."
+                        val msg = "$prefix${habit.displayLabel} chalu kar diya hai."
                         appendMessage(ChatSender.GOKU, msg)
                         showBanner(msg)
                         voiceManager.speakHindi(msg, reopenMicAfterSpeaking = false)
@@ -2128,6 +2341,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         contextLabel: String = "Manual Logcat Self-Diagnosis",
         lastErrorDetail: String = ""
     ) {
+        if (logcatDoctor.isDiagnosing.value) return
         viewModelScope.launch {
             val report = logcatDoctor.runSelfDiagnosis(contextLabel, lastErrorDetail)
             val msg = "[Logcat Doctor • ${report.category.badge}] Cause: ${report.rootCauseHindi} Fix: ${report.suggestedFixHindi}"
@@ -2158,12 +2372,16 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun exportEncryptedBackupToUri(uri: Uri) {
+        if (_isBackupBusy.value) return
         val passphrase = pendingBackupPassphrase
         pendingBackupPassphrase = ""
         viewModelScope.launch {
             _isBackupBusy.value = true
-            val res = brainBackupManager.exportToUri(uri, passphrase)
-            _isBackupBusy.value = false
+            val res = try {
+                brainBackupManager.exportToUri(uri, passphrase)
+            } finally {
+                _isBackupBusy.value = false
+            }
             res.onSuccess { report ->
                 appendMessage(ChatSender.GOKU, report.detailHindi)
                 showBanner(report.detailHindi)
@@ -2177,12 +2395,16 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun restoreEncryptedBackupFromUri(uri: Uri) {
+        if (_isBackupBusy.value) return
         val passphrase = pendingBackupPassphrase
         pendingBackupPassphrase = ""
         viewModelScope.launch {
             _isBackupBusy.value = true
-            val res = brainBackupManager.restoreFromUri(uri, passphrase)
-            _isBackupBusy.value = false
+            val res = try {
+                brainBackupManager.restoreFromUri(uri, passphrase)
+            } finally {
+                _isBackupBusy.value = false
+            }
             res.onSuccess { report ->
                 appendMessage(ChatSender.GOKU, report.detailHindi)
                 showBanner(report.detailHindi)
@@ -2196,10 +2418,14 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun syncBackupToGitHubGist(passphrase: String) {
+        if (_isBackupBusy.value) return
         viewModelScope.launch {
             _isBackupBusy.value = true
-            val res = brainBackupManager.syncToPrivateGitHubGist(passphrase)
-            _isBackupBusy.value = false
+            val res = try {
+                brainBackupManager.syncToPrivateGitHubGist(passphrase)
+            } finally {
+                _isBackupBusy.value = false
+            }
             res.onSuccess { report ->
                 appendMessage(ChatSender.GOKU, report.detailHindi)
                 showBanner(report.detailHindi)
@@ -2212,10 +2438,14 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun restoreBackupFromGitHubGist(passphrase: String) {
+        if (_isBackupBusy.value) return
         viewModelScope.launch {
             _isBackupBusy.value = true
-            val res = brainBackupManager.restoreFromPrivateGitHubGist(passphrase)
-            _isBackupBusy.value = false
+            val res = try {
+                brainBackupManager.restoreFromPrivateGitHubGist(passphrase)
+            } finally {
+                _isBackupBusy.value = false
+            }
             res.onSuccess { report ->
                 appendMessage(ChatSender.GOKU, report.detailHindi)
                 showBanner(report.detailHindi)
@@ -2257,6 +2487,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun syncOtaSkillsNow(rawFeedUrl: String) {
+        if (otaSkillSyncEngine.isSyncing.value) return
         val url = rawFeedUrl.trim()
         securePrefs.saveOtaSkillsFeedUrl(url)
         viewModelScope.launch {
@@ -2274,6 +2505,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun importOtaSkillsFromUri(uri: Uri) {
+        if (otaSkillSyncEngine.isSyncing.value) return
         viewModelScope.launch {
             val res = otaSkillSyncEngine.importFromUri(uri)
             res.onSuccess { report ->
@@ -2420,12 +2652,13 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
                 cameraQuery = query
             )
         }
-        viewModelScope.launch {
+        activeAuxJob?.cancel()
+        activeAuxJob = viewModelScope.launch {
             try {
                 val frameRes = cameraVisionEngine.captureCompressedFrame()
                 val bytes = frameRes.getOrElse { err ->
                     val msg = err.message ?: "Camera frame capture nahi ho paya."
-                    _uiState.update { it.copy(isAnalyzingCamera = false, lastCameraObservation = msg) }
+                    _uiState.update { it.copy(lastCameraObservation = msg) }
                     appendMessage(ChatSender.SYSTEM, "[Camera Vision] $msg", isAlert = true)
                     showBanner(msg)
                     return@launch
@@ -2435,7 +2668,6 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
                     userQuery = query,
                     isFrontCamera = isFront
                 )
-                _uiState.update { it.copy(isAnalyzingCamera = false) }
                 visionRes.onSuccess { observation ->
                     _uiState.update { it.copy(lastCameraObservation = observation) }
                     appendMessage(ChatSender.GOKU, "[Camera Vision] $observation")
@@ -2448,19 +2680,22 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
                     showBanner(msg)
                     voiceManager.speakHindi(msg, reopenMicAfterSpeaking = false)
                 }
-            } catch (ce: CancellationException) {
+            } finally {
                 _uiState.update { it.copy(isAnalyzingCamera = false) }
-                throw ce
             }
         }
     }
 
     fun runHighlightScreen(query: String = "Is screen ko samjhao aur important buttons highlight karo") {
         closeSettings()
-        viewModelScope.launch {
+        activeAuxJob?.cancel()
+        activeAuxJob = viewModelScope.launch {
             _uiState.update { it.copy(isThinking = true) }
-            val result = runHighlightScreenInternal(query)
-            _uiState.update { it.copy(isThinking = false) }
+            val result = try {
+                runHighlightScreenInternal(query)
+            } finally {
+                _uiState.update { it.copy(isThinking = false) }
+            }
             appendMessage(
                 sender = if (result.success) ChatSender.GOKU else ChatSender.SYSTEM,
                 text = "[Screen Highlighter] ${result.spokenReplyHindi}",
@@ -2573,6 +2808,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         activeChatJob?.cancel()
         activePilotJob?.cancel()
         activeSkillJob?.cancel()
+        activeAuxJob?.cancel()
         universalPilot.cancel("App closed")
         skillEngine.cancel("App closed")
         backgroundQueue.cancelAllActive()

@@ -131,6 +131,8 @@ class OfflineLlmEngine(context: Context) {
             val refreshed = inspectModelState()
             _state.value = refreshed
             Result.success("Offline AI model '$safeName' (${String.format(Locale.US, "%.1f", refreshed.modelSizeMb)} MB) ready!")
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             _state.update {
                 it.copy(
@@ -230,6 +232,8 @@ class OfflineLlmEngine(context: Context) {
             val refreshed = inspectModelState()
             _state.value = refreshed
             Result.success("Offline AI model '$safeName' download aur install ho gaya!")
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             _state.update {
                 it.copy(

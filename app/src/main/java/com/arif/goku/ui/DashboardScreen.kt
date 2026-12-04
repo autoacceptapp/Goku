@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -43,11 +45,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.PlayArrow
@@ -56,6 +61,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -63,6 +69,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -106,6 +113,7 @@ import com.arif.goku.builder.MiniAppBuildResult
 import com.arif.goku.calls.SmartCallManager
 import com.arif.goku.calls.SmartCallPhase
 import com.arif.goku.safety.PendingSafetyAction
+import com.arif.goku.system.AutonomyReadinessState
 import com.arif.goku.vision.CameraVisionEngine
 import com.arif.goku.voice.VoiceEngineState
 import com.arif.goku.worker.BackgroundTaskStatus
@@ -117,11 +125,14 @@ import com.example.ui.theme.CrimsonContainer
 import com.example.ui.theme.CrimsonEmergency
 import com.example.ui.theme.DeepHudSurface
 import com.example.ui.theme.ElevatedHudCard
+import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldOnline
 import com.example.ui.theme.GokuAmber
 import com.example.ui.theme.GokuAmberContainer
 import com.example.ui.theme.HudOutline
+import com.example.ui.theme.HudOutlineSubtle
 import com.example.ui.theme.ObsidianVoid
+import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
 @Composable
@@ -166,6 +177,7 @@ fun DashboardScreen(
     val lastOtaReport by viewModel.lastOtaReport.collectAsStateWithLifecycle()
     val personas by viewModel.personas.collectAsStateWithLifecycle()
     val activePersona by viewModel.activePersona.collectAsStateWithLifecycle()
+    val autonomyState by viewModel.autonomyState.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     var textInput by remember { mutableStateOf("") }
@@ -296,6 +308,9 @@ fun DashboardScreen(
                 HudHeader(
                     hasMessages = uiState.messages.isNotEmpty(),
                     activePersonaName = activePersona.name,
+                    autonomyState = autonomyState,
+                    fullAutonomyEnabled = userSettings.fullAutonomyEnabled,
+                    onAutonomyClick = { viewModel.openSettings(SettingsTab.CONTROL) },
                     onPersonaClick = { viewModel.openSettings(SettingsTab.PERSONA) },
                     onClearChat = viewModel::clearConversation,
                     onOpenSettings = { viewModel.openSettings(SettingsTab.BRAIN) }
@@ -310,29 +325,30 @@ fun DashboardScreen(
                     onAccessClick = { viewModel.openSettings(SettingsTab.CONTROL) }
                 )
 
-                // Phase 3 Compact Telemetry Strip (24x7 Wake Word • Smart Context • Deep Focus Shield)
+                // Compact Executive Telemetry Strip
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val wakeColor = if (isWakeWordRunning) EmeraldOnline else TextSecondary
                     Surface(
-                        color = ElevatedHudCard.copy(alpha = 0.85f),
+                        color = ElevatedHudCard.copy(alpha = 0.72f),
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, wakeColor.copy(alpha = 0.45f)),
+                        border = BorderStroke(0.8.dp, wakeColor.copy(alpha = 0.35f)),
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .clickable { viewModel.openSettings(SettingsTab.WAKE_FOCUS) }
                             .testTag("hud_chip_wake_word")
                     ) {
                         Text(
-                            text = if (isWakeWordRunning) "HEY GOKU 24x7" else "WAKE OFF",
+                            text = if (isWakeWordRunning) "Wake 24x7 On" else "Wake Off",
                             style = MaterialTheme.typography.labelSmall,
                             color = wakeColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
 
@@ -343,9 +359,9 @@ fun DashboardScreen(
                         else -> TextSecondary
                     }
                     Surface(
-                        color = ElevatedHudCard.copy(alpha = 0.85f),
+                        color = ElevatedHudCard.copy(alpha = 0.72f),
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, ctxColor.copy(alpha = 0.45f)),
+                        border = BorderStroke(0.8.dp, ctxColor.copy(alpha = 0.35f)),
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .clickable { viewModel.openSettings(SettingsTab.WAKE_FOCUS) }
@@ -357,7 +373,7 @@ fun DashboardScreen(
                             color = ctxColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
 
@@ -365,26 +381,26 @@ fun DashboardScreen(
                         Surface(
                             color = GokuAmberContainer,
                             shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, GokuAmber.copy(alpha = 0.65f)),
+                            border = BorderStroke(0.8.dp, GokuAmber.copy(alpha = 0.55f)),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable { viewModel.openSettings(SettingsTab.WAKE_FOCUS) }
                                 .testTag("hud_chip_focus_shield")
                         ) {
                             Text(
-                                text = "KAAM MODE (${focusShieldState.mutedNotificationsCount})",
+                                text = "Focus On (${focusShieldState.mutedNotificationsCount})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = GokuAmber,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
                     } else {
                         Surface(
-                            color = ElevatedHudCard.copy(alpha = 0.85f),
+                            color = ElevatedHudCard.copy(alpha = 0.72f),
                             shape = RoundedCornerShape(999.dp),
                             border = BorderStroke(
-                                1.dp,
-                                (if (userSettings.mistakeBlockerEnabled) EmeraldOnline else TextSecondary).copy(alpha = 0.45f)
+                                0.8.dp,
+                                (if (userSettings.mistakeBlockerEnabled) EmeraldOnline else TextSecondary).copy(alpha = 0.35f)
                             ),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
@@ -395,10 +411,10 @@ fun DashboardScreen(
                                 it.status == BackgroundTaskStatus.QUEUED || it.status == BackgroundTaskStatus.RUNNING
                             }
                             val label = when {
-                                pilotState.isRunning -> "PILOT ${pilotState.currentStep}/${pilotState.maxSteps}"
-                                activeQueueCount > 0 -> "QUEUE ($activeQueueCount)"
-                                userSettings.mistakeBlockerEnabled -> "SHIELD ON"
-                                else -> "PILOT OFF"
+                                pilotState.isRunning -> "Pilot ${pilotState.currentStep}/${pilotState.maxSteps}"
+                                activeQueueCount > 0 -> "Queue ($activeQueueCount)"
+                                userSettings.mistakeBlockerEnabled -> "Safety Shield On"
+                                else -> "Pilot Off"
                             }
                             Text(
                                 text = label,
@@ -408,361 +424,343 @@ fun DashboardScreen(
                                     userSettings.mistakeBlockerEnabled -> EmeraldOnline
                                     else -> TextSecondary
                                 },
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
                     }
                 }
 
-                // Phase 5 Live Universal App Pilot / Background Queue Status Banner
+                // Single Priority Live Status Banner Slot (avoids vertical clutter)
                 val activeQueueTasks = backgroundTasks.filter {
                     it.status == BackgroundTaskStatus.QUEUED || it.status == BackgroundTaskStatus.RUNNING
                 }
-                AnimatedVisibility(
-                    visible = pilotState.isRunning || activeQueueTasks.isNotEmpty(),
-                    enter = fadeIn(),
-                    exit = fadeOut()
-                ) {
-                    Surface(
-                        color = if (pilotState.isRunning) GokuAmberContainer else ElevatedHudCard,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (pilotState.isRunning) GokuAmber.copy(alpha = 0.7f) else ArcCyan.copy(alpha = 0.5f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .testTag("phase5_live_banner")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (pilotState.isRunning) {
-                                        "PILOT STEP ${pilotState.currentStep}/${pilotState.maxSteps} • ${pilotState.lastObservationMode.badge}"
-                                    } else {
-                                        "BG QUEUE (${activeQueueTasks.size} running)"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (pilotState.isRunning) GokuAmber else ArcCyan
-                                )
-                                Text(
-                                    text = if (pilotState.isRunning) {
-                                        pilotState.lastStatusHindi
-                                    } else {
-                                        activeQueueTasks.firstOrNull()?.let {
-                                            "${it.type.label}: ${it.summaryHindi} (${it.progressPercent}%)"
-                                        }.orEmpty()
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            if (pilotState.isRunning) {
-                                OutlinedButton(
-                                    onClick = viewModel::stopUniversalPilot,
-                                    border = BorderStroke(1.dp, CrimsonEmergency),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.testTag("banner_stop_pilot_button")
-                                ) {
-                                    Text("STOP", style = MaterialTheme.typography.labelSmall, color = CrimsonEmergency)
-                                }
-                            } else {
-                                OutlinedButton(
-                                    onClick = { viewModel.openSettings(SettingsTab.PILOT_QUEUE) },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.testTag("banner_view_queue_button")
-                                ) {
-                                    Text("VIEW", style = MaterialTheme.typography.labelSmall, color = ArcCyan)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Phase 7 Live Teach-by-Example Recording Banner
-                AnimatedVisibility(
-                    visible = teachState.isRecording || skillEngineState.isRunning,
-                    enter = fadeIn(),
-                    exit = fadeOut()
-                ) {
-                    Surface(
-                        color = if (teachState.isRecording) CrimsonContainer else GokuAmberContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (teachState.isRecording) CrimsonEmergency else GokuAmber
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .testTag("phase7_teach_or_skill_banner")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (teachState.isRecording) {
-                                        "TEACH MODE REC • ${teachState.recordedEventCount} steps"
-                                    } else {
-                                        "SKILL ENGINE • ${skillEngineState.activeSkillName}"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (teachState.isRecording) CrimsonEmergency else GokuAmber
-                                )
-                                Text(
-                                    text = if (teachState.isRecording) teachState.statusHindi else skillEngineState.statusHindi,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            if (teachState.isRecording) {
-                                Button(
-                                    onClick = { viewModel.finishTeachMode() },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.testTag("banner_finish_teach_button")
-                                ) {
-                                    Text("SEEKH LIYA", style = MaterialTheme.typography.labelSmall)
-                                }
-                            } else {
-                                OutlinedButton(
-                                    onClick = viewModel::stopSkillEngine,
-                                    border = BorderStroke(1.dp, CrimsonEmergency),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.testTag("banner_stop_skill_button")
-                                ) {
-                                    Text("STOP", style = MaterialTheme.typography.labelSmall, color = CrimsonEmergency)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Phase 6 Live Smart Call Countdown / Predicted Habit / Latest Call Summary Card
                 val isSmartCallActive = smartCallState.phase != SmartCallPhase.IDLE &&
                     smartCallState.phase != SmartCallPhase.COMPLETED
                 val latestCallSummary = callSummaries.firstOrNull()
-                AnimatedVisibility(
-                    visible = isSmartCallActive || activeHabitSuggestion != null || latestCallSummary != null,
-                    enter = fadeIn(),
-                    exit = fadeOut()
-                ) {
-                    when {
-                        isSmartCallActive -> {
-                            Surface(
-                                color = if (smartCallState.isSpamOrUnknown) CrimsonContainer else GokuAmberContainer,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (smartCallState.isSpamOrUnknown) CrimsonEmergency else GokuAmber
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                                    .testTag("phase6_smart_call_banner")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.PhoneInTalk,
-                                            contentDescription = null,
-                                            tint = if (smartCallState.isSpamOrUnknown) CrimsonEmergency else GokuAmber,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Column {
-                                            Text(
-                                                text = when (smartCallState.phase) {
-                                                    SmartCallPhase.RINGING_COUNTDOWN ->
-                                                        "SMART CALL • ${smartCallState.countdownSecondsLeft}s left (${smartCallState.callerName})"
-                                                    SmartCallPhase.SPEAKING_GREETING ->
-                                                        "SPEAKERPHONE • Hindi greeting bol raha hoon"
-                                                    SmartCallPhase.LISTENING_CALLER ->
-                                                        "SPEAKERPHONE • Caller ka message sun raha hoon"
-                                                    else -> "SMART CALL ACTIVE"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (smartCallState.isSpamOrUnknown) CrimsonEmergency else GokuAmber,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = smartCallState.spamAlertMessage ?: smartCallState.statusHindi,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    OutlinedButton(
-                                        onClick = viewModel::cancelSmartCall,
-                                        border = BorderStroke(1.dp, CrimsonEmergency),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.testTag("banner_cancel_smart_call_button")
-                                    ) {
-                                        Text("CANCEL", style = MaterialTheme.typography.labelSmall, color = CrimsonEmergency)
-                                    }
-                                }
-                            }
-                        }
 
-                        activeHabitSuggestion != null -> {
-                            val suggestion = activeHabitSuggestion!!
-                            Surface(
-                                color = ElevatedHudCard,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.6f)),
+                when {
+                    isSmartCallActive -> {
+                        Surface(
+                            color = if (smartCallState.isSpamOrUnknown) CrimsonContainer else GokuAmberContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (smartCallState.isSpamOrUnknown) CrimsonEmergency else GokuAmber
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .testTag("phase6_smart_call_banner")
+                        ) {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                                    .testTag("phase6_habit_banner")
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PhoneInTalk,
+                                        contentDescription = null,
+                                        tint = if (smartCallState.isSpamOrUnknown) CrimsonEmergency else GokuAmber,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
                                         Text(
-                                            text = "HABIT PREDICTOR • ${suggestion.typicalTimeLabel} (${suggestion.matchCount}x)",
+                                            text = when (smartCallState.phase) {
+                                                SmartCallPhase.RINGING_COUNTDOWN ->
+                                                    "SMART CALL • ${smartCallState.countdownSecondsLeft}s (${smartCallState.callerName})"
+                                                SmartCallPhase.SPEAKING_GREETING ->
+                                                    "SPEAKERPHONE • Greeting caller"
+                                                SmartCallPhase.LISTENING_CALLER ->
+                                                    "SPEAKERPHONE • Capturing message"
+                                                else -> "SMART CALL ACTIVE"
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = ArcCyan
-                                        )
-                                        Text(
-                                            text = suggestion.promptHindi,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 2,
+                                            color = if (smartCallState.isSpamOrUnknown) CrimsonEmergency else GokuAmber,
+                                            maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Button(
-                                            onClick = { viewModel.runPredictedHabit(suggestion) },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier.testTag("banner_run_habit_button")
-                                        ) {
-                                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
-                                            Spacer(modifier = Modifier.width(2.dp))
-                                            Text("RUN", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                        OutlinedButton(
-                                            onClick = { viewModel.ignorePredictedHabit(suggestion) },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                            modifier = Modifier.testTag("banner_ignore_habit_button")
-                                        ) {
-                                            Text("IGNORE", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        latestCallSummary != null -> {
-                            Surface(
-                                color = ElevatedHudCard.copy(alpha = 0.9f),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (latestCallSummary.isSpamOrUnknown) CrimsonEmergency.copy(alpha = 0.55f)
-                                    else EmeraldOnline.copy(alpha = 0.45f)
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                                    .clickable { viewModel.openSettings(SettingsTab.CALLS_HABITS) }
-                                    .testTag("phase6_latest_call_summary_pill")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.PhoneInTalk,
-                                            contentDescription = null,
-                                            tint = if (latestCallSummary.isSpamOrUnknown) CrimsonEmergency else EmeraldOnline,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "Last Smart Call (${latestCallSummary.callerName}): ${latestCallSummary.summaryHindi}",
+                                            text = smartCallState.spamAlertMessage ?: smartCallState.statusHindi,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "CALLS (${callSummaries.size})",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ArcCyan
-                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                OutlinedButton(
+                                    onClick = viewModel::cancelSmartCall,
+                                    border = BorderStroke(1.dp, CrimsonEmergency),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("banner_cancel_smart_call_button")
+                                ) {
+                                    Text("CANCEL", style = MaterialTheme.typography.labelSmall, color = CrimsonEmergency)
                                 }
                             }
                         }
                     }
-                }
 
-                AnimatedVisibility(
-                    visible = uiState.transientBanner != null,
-                    enter = fadeIn(),
-                    exit = fadeOut()
-                ) {
-                    uiState.transientBanner?.let { banner ->
+                    pilotState.isRunning || activeQueueTasks.isNotEmpty() -> {
                         Surface(
-                            color = ElevatedHudCard,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.4f)),
+                            color = if (pilotState.isRunning) GokuAmberContainer else ElevatedHudCard,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (pilotState.isRunning) GokuAmber.copy(alpha = 0.65f) else ArcCyan.copy(alpha = 0.45f)
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .testTag("phase5_live_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (pilotState.isRunning) {
+                                            "PILOT STEP ${pilotState.currentStep}/${pilotState.maxSteps} • ${pilotState.lastObservationMode.badge}"
+                                        } else {
+                                            "BACKGROUND TASKS (${activeQueueTasks.size} running)"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (pilotState.isRunning) GokuAmber else ArcCyan
+                                    )
+                                    Text(
+                                        text = if (pilotState.isRunning) {
+                                            pilotState.lastStatusHindi
+                                        } else {
+                                            activeQueueTasks.firstOrNull()?.let {
+                                                "${it.type.label}: ${it.summaryHindi} (${it.progressPercent}%)"
+                                            }.orEmpty()
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                if (pilotState.isRunning) {
+                                    OutlinedButton(
+                                        onClick = viewModel::stopUniversalPilot,
+                                        border = BorderStroke(1.dp, CrimsonEmergency),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("banner_stop_pilot_button")
+                                    ) {
+                                        Text("STOP", style = MaterialTheme.typography.labelSmall, color = CrimsonEmergency)
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { viewModel.openSettings(SettingsTab.PILOT_QUEUE) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("banner_view_queue_button")
+                                    ) {
+                                        Text("VIEW", style = MaterialTheme.typography.labelSmall, color = ArcCyan)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    teachState.isRecording || skillEngineState.isRunning -> {
+                        Surface(
+                            color = if (teachState.isRecording) CrimsonContainer else GokuAmberContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (teachState.isRecording) CrimsonEmergency else GokuAmber
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .testTag("phase7_teach_or_skill_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (teachState.isRecording) {
+                                            "TEACH MODE • ${teachState.recordedEventCount} steps"
+                                        } else {
+                                            "SKILL • ${skillEngineState.activeSkillName}"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (teachState.isRecording) CrimsonEmergency else GokuAmber
+                                    )
+                                    Text(
+                                        text = if (teachState.isRecording) teachState.statusHindi else skillEngineState.statusHindi,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                if (teachState.isRecording) {
+                                    Button(
+                                        onClick = { viewModel.finishTeachMode() },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("banner_finish_teach_button")
+                                    ) {
+                                        Text("DONE", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = viewModel::stopSkillEngine,
+                                        border = BorderStroke(1.dp, CrimsonEmergency),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("banner_stop_skill_button")
+                                    ) {
+                                        Text("STOP", style = MaterialTheme.typography.labelSmall, color = CrimsonEmergency)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    activeHabitSuggestion != null -> {
+                        val suggestion = activeHabitSuggestion!!
+                        Surface(
+                            color = ElevatedHudCard,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .testTag("phase6_habit_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "HABIT SUGGESTION • ${suggestion.typicalTimeLabel} (${suggestion.matchCount}x)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ArcCyan
+                                    )
+                                    Text(
+                                        text = suggestion.promptHindi,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Button(
+                                        onClick = { viewModel.runPredictedHabit(suggestion) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("banner_run_habit_button")
+                                    ) {
+                                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(2.dp))
+                                        Text("RUN", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.ignorePredictedHabit(suggestion) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("banner_ignore_habit_button")
+                                    ) {
+                                        Text("IGNORE", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    uiState.transientBanner != null -> {
+                        val banner = uiState.transientBanner!!
+                        Surface(
+                            color = ElevatedHudCard,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
                                 .clickable { viewModel.dismissBanner() }
                         ) {
                             Text(
                                 text = banner,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ArcCyan,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
+                        }
+                    }
+
+                    latestCallSummary != null -> {
+                        Surface(
+                            color = ElevatedHudCard.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                0.8.dp,
+                                if (latestCallSummary.isSpamOrUnknown) CrimsonEmergency.copy(alpha = 0.45f)
+                                else EmeraldOnline.copy(alpha = 0.35f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .clickable { viewModel.openSettings(SettingsTab.CALLS_HABITS) }
+                                .testTag("phase6_latest_call_summary_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PhoneInTalk,
+                                        contentDescription = null,
+                                        tint = if (latestCallSummary.isSpamOrUnknown) CrimsonEmergency else EmeraldOnline,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Last Call (${latestCallSummary.callerName}): ${latestCallSummary.summaryHindi}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "CALLS (${callSummaries.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ArcCyan
+                                )
+                            }
                         }
                     }
                 }
@@ -773,6 +771,7 @@ fun DashboardScreen(
                         .fillMaxWidth()
                 ) {
                     val isWideScreen = maxWidth >= 700.dp
+                    val compactOrbSize = if (uiState.messages.isEmpty()) 142.dp else 118.dp
 
                     if (isWideScreen) {
                         Row(
@@ -789,6 +788,7 @@ fun DashboardScreen(
                                 continuousEnabled = userSettings.continuousListeningEnabled,
                                 partialTranscript = voiceStatus.partialTranscript,
                                 emergencyActive = safetyState.emergencyStopActive,
+                                orbSize = 164.dp,
                                 onOrbClick = {
                                     viewModel.onOrbTapped {
                                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -796,18 +796,28 @@ fun DashboardScreen(
                                 },
                                 onEmergencyStop = { viewModel.triggerEmergencyStop() },
                                 modifier = Modifier
-                                    .weight(0.44f)
+                                    .weight(0.42f)
                                     .fillMaxHeight()
                             )
 
                             Column(
                                 modifier = Modifier
-                                    .weight(0.56f)
+                                    .weight(0.58f)
                                     .fillMaxHeight()
                             ) {
                                 ChatTranscriptList(
                                     messages = uiState.messages,
+                                    activePersonaName = activePersona.name,
+                                    autonomyState = autonomyState,
+                                    onQuickCommand = { cmd -> viewModel.handleUserInput(cmd, fromVoice = false) },
+                                    onOpenCamera = { viewModel.openCameraVision(useFront = false) },
+                                    onHighlightScreen = { viewModel.runHighlightScreen() },
+                                    onSelfHealNow = viewModel::runAutonomySelfHealNow,
+                                    onOpenAutonomySetup = { viewModel.openSettings(SettingsTab.CONTROL) },
                                     modifier = Modifier.weight(1f)
+                                )
+                                QuickPromptStrip(
+                                    onPromptClick = { cmd -> viewModel.handleUserInput(cmd, fromVoice = false) }
                                 )
                                 ChatInputBar(
                                     value = textInput,
@@ -829,6 +839,7 @@ fun DashboardScreen(
                                 continuousEnabled = userSettings.continuousListeningEnabled,
                                 partialTranscript = voiceStatus.partialTranscript,
                                 emergencyActive = safetyState.emergencyStopActive,
+                                orbSize = compactOrbSize,
                                 onOrbClick = {
                                     viewModel.onOrbTapped {
                                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -837,14 +848,25 @@ fun DashboardScreen(
                                 onEmergencyStop = { viewModel.triggerEmergencyStop() },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 8.dp)
+                                    .padding(vertical = 4.dp)
                             )
 
                             ChatTranscriptList(
                                 messages = uiState.messages,
+                                activePersonaName = activePersona.name,
+                                autonomyState = autonomyState,
+                                onQuickCommand = { cmd -> viewModel.handleUserInput(cmd, fromVoice = false) },
+                                onOpenCamera = { viewModel.openCameraVision(useFront = false) },
+                                onHighlightScreen = { viewModel.runHighlightScreen() },
+                                onSelfHealNow = viewModel::runAutonomySelfHealNow,
+                                onOpenAutonomySetup = { viewModel.openSettings(SettingsTab.CONTROL) },
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
+                            )
+
+                            QuickPromptStrip(
+                                onPromptClick = { cmd -> viewModel.handleUserInput(cmd, fromVoice = false) }
                             )
 
                             ChatInputBar(
@@ -874,6 +896,7 @@ fun DashboardScreen(
         SettingsSheet(
             uiState = uiState,
             userSettings = userSettings,
+            autonomyState = autonomyState,
             voiceStatus = voiceStatus,
             adbStatus = adbStatus,
             accessibilityActive = accessibilityActive,
@@ -909,6 +932,11 @@ fun DashboardScreen(
             activePersona = activePersona,
             onSelectTab = viewModel::selectSettingsTab,
             onDismiss = viewModel::closeSettings,
+            onToggleFullAutonomy = viewModel::toggleFullAutonomy,
+            onToggleAutoRunHabits = viewModel::toggleAutoRunHabits,
+            onToggleAutoAdbSelfHeal = viewModel::toggleAutoAdbSelfHeal,
+            onToggleAutoOverlayStart = viewModel::toggleAutoOverlayStart,
+            onRunAutonomySelfHealNow = viewModel::runAutonomySelfHealNow,
             onSelectPersona = viewModel::selectPersona,
             onUpdatePersonaQuickTuning = viewModel::updatePersonaQuickTuning,
             onSaveCustomOrEditedPersona = viewModel::saveCustomOrEditedPersona,
@@ -1080,10 +1108,19 @@ fun DashboardScreen(
 private fun HudHeader(
     hasMessages: Boolean,
     activePersonaName: String,
+    autonomyState: AutonomyReadinessState,
+    fullAutonomyEnabled: Boolean,
+    onAutonomyClick: () -> Unit,
     onPersonaClick: () -> Unit,
     onClearChat: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val autoColor = when {
+        !fullAutonomyEnabled -> TextSecondary
+        autonomyState.readinessPercent >= 80 -> EmeraldOnline
+        else -> ArcCyan
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1092,24 +1129,48 @@ private fun HudHeader(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Filled.AutoAwesome,
-                    contentDescription = null,
-                    tint = GokuAmber,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
-                    text = "GOKU AGENT",
+                    text = "GokuAgent",
                     style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = TextPrimary
                 )
+                Surface(
+                    color = if (fullAutonomyEnabled) autoColor.copy(alpha = 0.14f) else ElevatedHudCard,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(0.8.dp, autoColor.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onAutonomyClick)
+                        .testTag("autonomy_status_chip")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(autoColor)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = autonomyState.modeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = autoColor,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
             Text(
                 text = stringResource(R.string.hud_subtitle),
                 style = MaterialTheme.typography.labelSmall,
-                color = ArcCyan.copy(alpha = 0.85f),
+                color = TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1122,14 +1183,14 @@ private fun HudHeader(
             Surface(
                 color = ArcCyanContainer,
                 shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.55f)),
+                border = BorderStroke(0.8.dp, ArcCyan.copy(alpha = 0.4f)),
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .clickable(onClick = onPersonaClick)
                     .testTag("hud_chip_active_persona")
             ) {
                 Text(
-                    text = activePersonaName.uppercase(),
+                    text = activePersonaName,
                     style = MaterialTheme.typography.labelSmall,
                     color = ArcCyan,
                     maxLines = 1,
@@ -1154,7 +1215,7 @@ private fun HudHeader(
             Surface(
                 color = ElevatedHudCard,
                 shape = CircleShape,
-                border = BorderStroke(1.dp, HudOutline)
+                border = BorderStroke(0.8.dp, HudOutline)
             ) {
                 IconButton(
                     onClick = onOpenSettings,
@@ -1165,7 +1226,7 @@ private fun HudHeader(
                     Icon(
                         imageVector = Icons.Filled.Tune,
                         contentDescription = stringResource(R.string.cd_open_settings),
-                        tint = ArcCyan
+                        tint = TextPrimary
                     )
                 }
             }
@@ -1183,16 +1244,16 @@ private fun TopStatusRow(
     onAccessClick: () -> Unit
 ) {
     val (brainText, brainColor) = when (activeBrainTier) {
-        ActiveBrainTier.ONLINE_GEMINI -> activeBrainTier.badgeText to EmeraldOnline
-        ActiveBrainTier.OFFLINE_LOCAL_AI -> activeBrainTier.badgeText to ArcCyan
-        ActiveBrainTier.OFFLINE_REFLEX -> activeBrainTier.badgeText to GokuAmber
+        ActiveBrainTier.ONLINE_GEMINI -> "Cloud + Reflex" to EmeraldOnline
+        ActiveBrainTier.OFFLINE_LOCAL_AI -> "Local LLM" to ArcCyan
+        ActiveBrainTier.OFFLINE_REFLEX -> "Offline Reflex" to GokuAmber
     }
 
     val (adbText, adbColor) = when (adbStatus.state) {
-        LocalAdbState.CONNECTED -> stringResource(R.string.status_adb_connected) to EmeraldOnline
+        LocalAdbState.CONNECTED -> "Connected" to EmeraldOnline
         LocalAdbState.PAIRING_READY -> "Pair Ready" to ArcCyan
-        LocalAdbState.PROBING -> "Checking…" to GokuAmber
-        LocalAdbState.DISCONNECTED -> "127.0.0.1:5555" to TextSecondary
+        LocalAdbState.PROBING -> "Probing…" to GokuAmber
+        LocalAdbState.DISCONNECTED -> "Standby" to TextSecondary
     }
 
     val accessText = if (accessibilityActive) {
@@ -1215,7 +1276,7 @@ private fun TopStatusRow(
             icon = Icons.Filled.Psychology,
             onClick = onBrainClick,
             modifier = Modifier
-                .weight(1.2f)
+                .weight(1.15f)
                 .testTag("status_badge_brain")
         )
         HudStatusBadge(
@@ -1225,7 +1286,7 @@ private fun TopStatusRow(
             icon = Icons.Filled.Terminal,
             onClick = onAdbClick,
             modifier = Modifier
-                .weight(1.15f)
+                .weight(1f)
                 .testTag("status_badge_adb")
         )
         HudStatusBadge(
@@ -1251,16 +1312,16 @@ private fun HudStatusBadge(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = ElevatedHudCard.copy(alpha = 0.9f),
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        color = DeepHudSurface.copy(alpha = 0.92f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.8.dp, HudOutline),
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -1281,7 +1342,7 @@ private fun HudStatusBadge(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(6.dp)
                         .clip(CircleShape)
                         .background(accent)
                 )
@@ -1289,7 +1350,7 @@ private fun HudStatusBadge(
                 Text(
                     text = value,
                     style = MaterialTheme.typography.labelMedium,
-                    color = accent,
+                    color = TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1309,7 +1370,8 @@ private fun OrbControlSection(
     emergencyActive: Boolean,
     onOrbClick: () -> Unit,
     onEmergencyStop: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    orbSize: androidx.compose.ui.unit.Dp = 148.dp
 ) {
     val isActiveNow = isThinking || voiceState != VoiceEngineState.IDLE
 
@@ -1325,21 +1387,21 @@ private fun OrbControlSection(
             continuousSecondsLeft = continuousSecondsLeft,
             emergencyActive = emergencyActive,
             onClick = onOrbClick,
-            orbSize = 166.dp
+            orbSize = orbSize
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         AnimatedVisibility(visible = partialTranscript.isNotBlank()) {
             Surface(
                 color = ArcCyanContainer,
                 shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.5f)),
+                border = BorderStroke(0.8.dp, ArcCyan.copy(alpha = 0.45f)),
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.GraphicEq,
@@ -1361,8 +1423,8 @@ private fun OrbControlSection(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(top = 4.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(top = 2.dp)
         ) {
             Button(
                 onClick = onEmergencyStop,
@@ -1370,15 +1432,15 @@ private fun OrbControlSection(
                     containerColor = if (isActiveNow) CrimsonEmergency else CrimsonContainer,
                     contentColor = if (isActiveNow) Color.White else CrimsonEmergency
                 ),
-                border = BorderStroke(1.dp, CrimsonEmergency.copy(alpha = 0.8f)),
+                border = BorderStroke(0.8.dp, CrimsonEmergency.copy(alpha = 0.6f)),
                 shape = RoundedCornerShape(999.dp),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 modifier = Modifier.testTag("emergency_stop_button")
             ) {
                 Icon(
                     imageVector = Icons.Filled.StopCircle,
                     contentDescription = stringResource(R.string.cd_emergency_stop),
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
@@ -1391,13 +1453,13 @@ private fun OrbControlSection(
                 Surface(
                     color = ElevatedHudCard,
                     shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, HudOutline)
+                    border = BorderStroke(0.8.dp, HudOutline)
                 ) {
                     Text(
                         text = if (voiceState == VoiceEngineState.CONTINUOUS_LISTENING) {
-                            "6s AUTO • ${continuousSecondsLeft}s"
+                            "Auto Mic • ${continuousSecondsLeft}s"
                         } else {
-                            "6s AUTO MIC"
+                            "6s Auto Mic"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (voiceState == VoiceEngineState.CONTINUOUS_LISTENING) {
@@ -1416,6 +1478,13 @@ private fun OrbControlSection(
 @Composable
 private fun ChatTranscriptList(
     messages: List<ChatMessage>,
+    activePersonaName: String,
+    autonomyState: AutonomyReadinessState,
+    onQuickCommand: (String) -> Unit,
+    onOpenCamera: () -> Unit,
+    onHighlightScreen: () -> Unit,
+    onSelfHealNow: () -> Unit,
+    onOpenAutonomySetup: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -1427,37 +1496,161 @@ private fun ChatTranscriptList(
     }
 
     if (messages.isEmpty()) {
-        Box(
-            modifier = modifier.padding(horizontal = 24.dp),
-            contentAlignment = Alignment.Center
+        LazyColumn(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = modifier
         ) {
-            Surface(
-                color = ElevatedHudCard.copy(alpha = 0.72f),
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(1.dp, HudOutline),
-                modifier = Modifier.widthIn(max = 520.dp)
-            ) {
+            item {
+                Surface(
+                    color = DeepHudSurface.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(0.8.dp, HudOutline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shield,
+                                    contentDescription = null,
+                                    tint = ArcCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.chat_empty_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
+                                )
+                            }
+                            Text(
+                                text = "${autonomyState.readinessPercent}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (autonomyState.readinessPercent >= 80) EmeraldOnline else ArcCyan
+                            )
+                        }
+
+                        LinearProgressIndicator(
+                            progress = { autonomyState.readinessPercent / 100f },
+                            color = if (autonomyState.readinessPercent >= 80) EmeraldOnline else ArcCyan,
+                            trackColor = HudOutlineSubtle,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                        )
+
+                        Text(
+                            text = autonomyState.summaryText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onSelfHealNow,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                border = BorderStroke(0.8.dp, ArcCyan.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("empty_state_self_heal_button")
+                            ) {
+                                Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp), tint = ArcCyan)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Self-Check", style = MaterialTheme.typography.labelLarge, color = ArcCyan)
+                            }
+                            Button(
+                                onClick = onOpenAutonomySetup,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("empty_state_setup_button")
+                            ) {
+                                Text(
+                                    text = if (autonomyState.readinessPercent >= 85) "Autopilot" else "Setup Permissions",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
                 Column(
-                    modifier = Modifier.padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Shield,
-                        contentDescription = null,
-                        tint = ArcCyan,
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.chat_empty_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = stringResource(R.string.chat_empty_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        QuickActionTile(
+                            title = "Highlight Screen",
+                            subtitle = "Explain active controls",
+                            icon = Icons.Filled.Visibility,
+                            accent = ArcCyan,
+                            onClick = onHighlightScreen,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_tile_highlight")
+                        )
+                        QuickActionTile(
+                            title = "Camera Vision",
+                            subtitle = "Identify objects live",
+                            icon = Icons.Filled.CameraAlt,
+                            accent = EmeraldOnline,
+                            onClick = onOpenCamera,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_tile_camera")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        QuickActionTile(
+                            title = "Build Mini-App",
+                            subtitle = "Offline HTML5 utility",
+                            icon = Icons.Filled.Build,
+                            accent = GokuAmber,
+                            onClick = { onQuickCommand("Build calculator mini app") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_tile_miniapp")
+                        )
+                        QuickActionTile(
+                            title = "Phone Doctor",
+                            subtitle = "RAM & health scan",
+                            icon = Icons.Filled.HealthAndSafety,
+                            accent = ArcCyan,
+                            onClick = { onQuickCommand("Phone doctor scan") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_tile_doctor")
+                        )
+                    }
                 }
             }
         }
@@ -1471,13 +1664,113 @@ private fun ChatTranscriptList(
         modifier = modifier.testTag("chat_transcript_list")
     ) {
         items(messages, key = { it.id }) { msg ->
-            ChatBubble(message = msg)
+            ChatBubble(message = msg, assistantName = activePersonaName)
         }
     }
 }
 
 @Composable
-private fun ChatBubble(message: ChatMessage) {
+private fun QuickActionTile(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = ElevatedHudCard.copy(alpha = 0.85f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(0.8.dp, HudOutline),
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                color = accent.copy(alpha = 0.14f),
+                shape = CircleShape,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickPromptStrip(
+    onPromptClick: (String) -> Unit
+) {
+    val quickPrompts = remember {
+        listOf(
+            "System status" to "Autonomy status",
+            "Torch On" to "Torch on karo",
+            "Focus Mode" to "Kaam mode on",
+            "Notifications" to "Notifications padho",
+            "Time" to "Time kya hai"
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        quickPrompts.forEach { (label, command) ->
+            Surface(
+                color = DeepHudSurface,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(0.8.dp, HudOutline),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { onPromptClick(command) }
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBubble(
+    message: ChatMessage,
+    assistantName: String = "Goku"
+) {
     val isUser = message.sender == ChatSender.USER
     val isSystem = message.sender == ChatSender.SYSTEM
 
@@ -1490,28 +1783,28 @@ private fun ChatBubble(message: ChatMessage) {
     val containerColor = when {
         message.isAlert -> CrimsonContainer.copy(alpha = 0.85f)
         isUser -> ArcCyanContainer
-        isSystem -> GokuAmberContainer.copy(alpha = 0.8f)
+        isSystem -> DeepHudSurface
         else -> ElevatedHudCard
     }
 
     val borderColor = when {
-        message.isAlert -> CrimsonEmergency.copy(alpha = 0.65f)
-        isUser -> ArcCyan.copy(alpha = 0.45f)
-        isSystem -> GokuAmber.copy(alpha = 0.45f)
+        message.isAlert -> CrimsonEmergency.copy(alpha = 0.55f)
+        isUser -> ArcCyan.copy(alpha = 0.35f)
+        isSystem -> HudOutline
         else -> HudOutline
     }
 
     val senderLabel = when (message.sender) {
-        ChatSender.USER -> "YOU"
-        ChatSender.GOKU -> "GOKU"
-        ChatSender.SYSTEM -> "ENGINE / SAFETY"
+        ChatSender.USER -> "You"
+        ChatSender.GOKU -> assistantName
+        ChatSender.SYSTEM -> "Autopilot"
     }
 
     val senderColor = when {
         message.isAlert -> CrimsonEmergency
         isUser -> ArcCyan
         isSystem -> GokuAmber
-        else -> GokuAmber
+        else -> EmeraldOnline
     }
 
     Column(
@@ -1526,8 +1819,8 @@ private fun ChatBubble(message: ChatMessage) {
                 bottomStart = if (isUser) 16.dp else 4.dp,
                 bottomEnd = if (isUser) 4.dp else 16.dp
             ),
-            border = BorderStroke(1.dp, borderColor),
-            modifier = Modifier.widthIn(max = 320.dp)
+            border = BorderStroke(0.8.dp, borderColor),
+            modifier = Modifier.widthIn(max = 330.dp)
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1565,8 +1858,8 @@ private fun ChatInputBar(
     onSend: () -> Unit
 ) {
     Surface(
-        color = DeepHudSurface.copy(alpha = 0.95f),
-        border = BorderStroke(1.dp, HudOutline),
+        color = DeepHudSurface.copy(alpha = 0.96f),
+        border = BorderStroke(0.8.dp, HudOutline),
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
@@ -1898,7 +2191,7 @@ private fun CameraVisionDialog(
                     }
                     Button(
                         onClick = { onCaptureAndAnalyze(queryInput) },
-                        enabled = !isAnalyzing,
+                        enabled = cameraReady && !isAnalyzing,
                         modifier = Modifier
                             .weight(0.62f)
                             .testTag("camera_vision_capture_button")
@@ -1995,11 +2288,20 @@ private fun MiniAppWebViewDialog(
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
+                                tag = miniApp.file.absolutePath
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
-                                webViewClient = WebViewClient()
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: android.webkit.WebResourceRequest?
+                                    ): Boolean {
+                                        val url = request?.url?.toString().orEmpty()
+                                        return !url.startsWith("https://goku.local/") && !url.startsWith("about:")
+                                    }
+                                }
                                 runCatching {
                                     loadDataWithBaseURL(
                                         "https://goku.local/",

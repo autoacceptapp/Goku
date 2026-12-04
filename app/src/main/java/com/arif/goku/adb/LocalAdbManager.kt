@@ -7,12 +7,15 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.provider.Settings
 import com.arif.goku.data.SecurePrefs
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -68,12 +71,20 @@ class LocalAdbManager(
     private val crypto = AdbCrypto(appContext)
     private val pairingClient = AdbWirelessPairingClient(crypto)
     private val protocolClient = AdbProtocolClient(crypto)
+    private val adbScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var lastAutoBridgedPort: Int = -1
+
+    @Volatile
+    private var lastAutoBridgeAttemptMs: Long = 0L
 
     private val nsdManager: NsdManager? =
         appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
 
     private var connectDiscoveryListener: NsdManager.DiscoveryListener? = null
     private var pairingDiscoveryListener: NsdManager.DiscoveryListener? = null
+    private val activeServiceInfoCallbacks = java.util.concurrent.CopyOnWriteArrayList<Any>()
 
     private val _status = MutableStateFlow(
         LocalAdbStatus(
@@ -127,6 +138,20 @@ class LocalAdbManager(
         }
         connectDiscoveryListener = null
         pairingDiscoveryListener = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val callbacks = activeServiceInfoCallbacks.toList()
+            activeServiceInfoCallbacks.clear()
+            callbacks.forEach { cb ->
+                (cb as? NsdManager.ServiceInfoCallback)?.let {
+                    try {
+                        manager.unregisterServiceInfoCallback(it)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        } else {
+            activeServiceInfoCallbacks.clear()
+        }
         _status.update { it.copy(isMdnsScanning = false) }
     }
 
@@ -143,21 +168,28 @@ class LocalAdbManager(
                 val manager = nsdManager ?: return
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        val callback = object : NsdManager.ServiceInfoCallback {
+                            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                                activeServiceInfoCallbacks.remove(this)
+                            }
+                            override fun onServiceLost() = Unit
+                            override fun onServiceInfoCallbackUnregistered() {
+                                activeServiceInfoCallbacks.remove(this)
+                            }
+                            override fun onServiceUpdated(updated: NsdServiceInfo) {
+                                recordDiscoveredPort(isPairingService, updated.port)
+                                activeServiceInfoCallbacks.remove(this)
+                                try {
+                                    manager.unregisterServiceInfoCallback(this)
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
+                        activeServiceInfoCallbacks.add(callback)
                         manager.registerServiceInfoCallback(
                             info,
                             { runnable -> runnable.run() },
-                            object : NsdManager.ServiceInfoCallback {
-                                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = Unit
-                                override fun onServiceLost() = Unit
-                                override fun onServiceInfoCallbackUnregistered() = Unit
-                                override fun onServiceUpdated(updated: NsdServiceInfo) {
-                                    recordDiscoveredPort(isPairingService, updated.port)
-                                    try {
-                                        manager.unregisterServiceInfoCallback(this)
-                                    } catch (_: Exception) {
-                                    }
-                                }
-                            }
+                            callback
                         )
                     } else {
                         manager.resolveService(info, object : NsdManager.ResolveListener {
@@ -197,6 +229,24 @@ class LocalAdbManager(
                 discoveredConnectPort = nextConnect,
                 generatedCommands = LocalAdbStatus.defaultCommands(savedPair, "", savedConnect)
             )
+        }
+
+        // Self-independent Auto-Bridge: when Wireless Debugging connect port appears via mDNS,
+        // automatically switch to tcpip 5555 and self-grant privileged permissions.
+        if (!isPairing &&
+            securePrefs.isFullAutonomyEnabled() &&
+            securePrefs.isAutoAdbSelfHealEnabled() &&
+            _status.value.state != LocalAdbState.CONNECTED &&
+            _status.value.state != LocalAdbState.PROBING
+        ) {
+            val now = System.currentTimeMillis()
+            if (port != lastAutoBridgedPort || now - lastAutoBridgeAttemptMs > 20_000L) {
+                lastAutoBridgedPort = port
+                lastAutoBridgeAttemptMs = now
+                adbScope.launch {
+                    runCatching { probeLocalTcpip5555() }
+                }
+            }
         }
     }
 
@@ -536,17 +586,21 @@ class LocalAdbManager(
         val grants = listOf(
             "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS",
             "pm grant $pkg android.permission.DUMP",
-            "appops set $pkg GET_USAGE_STATS allow"
+            "appops set $pkg GET_USAGE_STATS allow",
+            "appops set $pkg SYSTEM_ALERT_WINDOW allow",
+            "pm grant $pkg android.permission.POST_NOTIFICATIONS"
         )
         var anySuccess = false
         for (cmd in grants) {
-            val result = protocolClient.executeShell(
-                host = SecurePrefs.DEFAULT_ADB_HOST,
-                port = SecurePrefs.DEFAULT_ADB_PORT,
-                command = cmd,
-                useTls = false
-            )
-            if (result.isSuccess) anySuccess = true
+            val result = runCatching {
+                protocolClient.executeShell(
+                    host = SecurePrefs.DEFAULT_ADB_HOST,
+                    port = SecurePrefs.DEFAULT_ADB_PORT,
+                    command = cmd,
+                    useTls = false
+                )
+            }.getOrNull()
+            if (result?.isSuccess == true) anySuccess = true
         }
         anySuccess
     }
@@ -556,14 +610,14 @@ class LocalAdbManager(
             val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            appContext.startActivity(intent)
             true
         } catch (_: Exception) {
             try {
                 val fallback = Intent(Settings.ACTION_SETTINGS).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(fallback)
+                appContext.startActivity(fallback)
                 true
             } catch (_: Exception) {
                 false

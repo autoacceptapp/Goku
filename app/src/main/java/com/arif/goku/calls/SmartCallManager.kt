@@ -149,7 +149,7 @@ class SmartCallManager(
     private var isCurrentSessionSimulation = false
     private var sessionAnsweredAtMs = 0L
     private var currentCallerIdentity: CallerIdentity? = null
-    private var transcriptParts = mutableListOf<String>()
+    private val transcriptParts = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     fun refreshRoleStatus() {
         _state.update { it.copy(isDefaultDialer = isDefaultDialer(appContext)) }
@@ -665,6 +665,8 @@ class AndroidCallAudioRouter(
 ) : CallAudioRouter {
 
     private var previousAudioMode: Int = AudioManager.MODE_NORMAL
+    private var audioModified: Boolean = false
+    private var usedLegacySpeakerFallback: Boolean = false
 
     override fun enableSpeakerphone(): Boolean {
         val inCallRouted = GokuInCallService.routeAudioToSpeaker()
@@ -672,20 +674,26 @@ class AndroidCallAudioRouter(
             ?: return inCallRouted
 
         return try {
-            previousAudioMode = audioManager.mode
+            if (!audioModified) {
+                previousAudioMode = audioManager.mode
+                audioModified = true
+            }
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val speakerDevice = audioManager.availableCommunicationDevices
                     .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                 if (speakerDevice != null) {
                     audioManager.setCommunicationDevice(speakerDevice)
+                    usedLegacySpeakerFallback = false
                 } else {
                     @Suppress("DEPRECATION")
                     audioManager.isSpeakerphoneOn = true
+                    usedLegacySpeakerFallback = true
                 }
             } else {
                 @Suppress("DEPRECATION")
                 audioManager.isSpeakerphoneOn = true
+                usedLegacySpeakerFallback = true
             }
             true
         } catch (_: Exception) {
@@ -698,12 +706,21 @@ class AndroidCallAudioRouter(
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 audioManager.clearCommunicationDevice()
+                if (usedLegacySpeakerFallback) {
+                    @Suppress("DEPRECATION")
+                    audioManager.isSpeakerphoneOn = false
+                }
             } else {
                 @Suppress("DEPRECATION")
                 audioManager.isSpeakerphoneOn = false
             }
-            audioManager.mode = previousAudioMode
+            if (audioModified) {
+                audioManager.mode = previousAudioMode
+            }
         } catch (_: Exception) {
+        } finally {
+            audioModified = false
+            usedLegacySpeakerFallback = false
         }
     }
 }

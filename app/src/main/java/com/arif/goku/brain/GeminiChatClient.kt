@@ -63,7 +63,10 @@ class GeminiChatClient(
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    private val activeCall = AtomicReference<Call?>(null)
+    private val activeChatCall = AtomicReference<Call?>(null)
+    private val inFlightCalls = java.util.Collections.newSetFromMap(
+        java.util.concurrent.ConcurrentHashMap<Call, Boolean>()
+    )
     private val historyLock = Any()
     private val history = ArrayDeque<ConversationTurn>()
 
@@ -86,7 +89,10 @@ class GeminiChatClient(
     }
 
     fun cancelActiveRequest() {
-        activeCall.getAndSet(null)?.cancel()
+        activeChatCall.getAndSet(null)?.cancel()
+        val snapshot = inFlightCalls.toList()
+        inFlightCalls.clear()
+        snapshot.forEach { runCatching { it.cancel() } }
     }
 
     fun clearHistory() {
@@ -304,7 +310,7 @@ class GeminiChatClient(
             .build()
 
         val call = httpClient.newCall(request)
-        activeCall.set(call)
+        inFlightCalls.add(call)
 
         return try {
             call.execute().use { response ->
@@ -331,7 +337,7 @@ class GeminiChatClient(
         } catch (_: Exception) {
             GeminiReplyResult.Error("Vision request mein error aaya.")
         } finally {
-            activeCall.compareAndSet(call, null)
+            inFlightCalls.remove(call)
         }
     }
 
@@ -349,9 +355,9 @@ class GeminiChatClient(
             .post(requestBody)
             .build()
 
-        cancelActiveRequest()
         val call = httpClient.newCall(request)
-        activeCall.set(call)
+        activeChatCall.getAndSet(call)?.cancel()
+        inFlightCalls.add(call)
 
         return try {
             call.execute().use { response ->
@@ -388,7 +394,8 @@ class GeminiChatClient(
         } catch (_: Exception) {
             GeminiReplyResult.Error("Kuch technical dikkat aayi. Kripya dobara try karein.")
         } finally {
-            activeCall.compareAndSet(call, null)
+            activeChatCall.compareAndSet(call, null)
+            inFlightCalls.remove(call)
         }
     }
 

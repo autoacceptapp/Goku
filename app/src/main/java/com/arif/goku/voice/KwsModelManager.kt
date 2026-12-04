@@ -210,6 +210,8 @@ class KwsModelManager(context: Context) {
 
             _state.value = refreshed
             Result.success("Sherpa-ONNX KWS model ready! Keywords configured: HEY GOKU & GOKU STOP.")
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             val message = e.message ?: "Model download failed. Internet check karein."
             _state.update {
@@ -456,7 +458,7 @@ class SherpaKwsSession private constructor(
                     spotterCls.getMethod("createStream", String::class.java).invoke(spotterInstance, "")
                 } catch (_: NoSuchMethodException) {
                     spotterCls.getMethod("createStream").invoke(spotterInstance)
-                } ?: return null
+                } ?: throw IllegalStateException("Sherpa-ONNX createStream returned null")
 
                 val (acceptMethod, samplesFirst) = try {
                     streamCls.getMethod(

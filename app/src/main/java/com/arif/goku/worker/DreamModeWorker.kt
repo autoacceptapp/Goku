@@ -63,36 +63,42 @@ class DreamModeWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val securePrefs = SecurePrefs(applicationContext)
-        val db = GokuDatabase.getInstance(applicationContext)
-        val memoryManager = MemoryManager(db.memoryDao(), db.chatHistoryDao())
-        val geminiClient = GeminiChatClient(applicationContext, securePrefs)
-        val offlineLlm = OfflineLlmEngine(applicationContext)
-        val brainRouter = BrainRouter(geminiClient, offlineLlm, memoryManager)
-        val otaSyncEngine = OtaSkillSyncEngine(
-            context = applicationContext,
-            skillDao = db.skillDao(),
-            securePrefs = securePrefs
-        )
-
+        var offlineLlm: OfflineLlmEngine? = null
+        var securePrefs: SecurePrefs? = null
         try {
+            val prefs = SecurePrefs(applicationContext)
+            securePrefs = prefs
+            val db = GokuDatabase.getInstance(applicationContext)
+            val memoryManager = MemoryManager(db.memoryDao(), db.chatHistoryDao())
+            val geminiClient = GeminiChatClient(applicationContext, prefs)
+            val llm = OfflineLlmEngine(applicationContext)
+            offlineLlm = llm
+            val brainRouter = BrainRouter(geminiClient, llm, memoryManager)
+            val otaSyncEngine = OtaSkillSyncEngine(
+                context = applicationContext,
+                skillDao = db.skillDao(),
+                securePrefs = prefs
+            )
+
             val summary = executeDreamCycle(
                 db = db,
                 brainRouter = brainRouter,
                 otaSyncEngine = otaSyncEngine,
-                autoOtaEnabled = securePrefs.isAutoOtaSkillSyncEnabled(),
-                otaFeedUrl = securePrefs.getOtaSkillsFeedUrl()
+                autoOtaEnabled = prefs.isAutoOtaSkillSyncEnabled(),
+                otaFeedUrl = prefs.getOtaSkillsFeedUrl()
             )
-            securePrefs.saveLastDreamReport(summary.morningSummaryHindi)
+            prefs.saveLastDreamReport(summary.morningSummaryHindi)
             postMorningDreamNotification(applicationContext, summary.morningSummaryHindi)
             Result.success()
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            securePrefs.saveLastDreamReport("Dream Mode partial run: ${e.message ?: "unknown error"}")
+            runCatching {
+                securePrefs?.saveLastDreamReport("Dream Mode partial run: ${e.message ?: "unknown error"}")
+            }
             Result.retry()
         } finally {
-            runCatching { offlineLlm.closeEngine() }
+            runCatching { offlineLlm?.closeEngine() }
         }
     }
 
@@ -214,24 +220,79 @@ class DreamModeWorker(
                 imageBytes = null,
                 systemInstruction = "You are GokuAgent's Dream Mode Skill Optimizer. Output strict JSON only.",
                 includeGoogleSearchTool = false
-            ).getOrNull() ?: return null
+            ).getOrNull()
 
-            val candidate = SkillEngine.parseSynthesizedSkillJson(raw, skill.name) ?: return null
-            val upgradedMode = candidate.modeEnum()
-            val shouldApply = upgradedMode.speedBonus > skill.modeEnum().speedBonus ||
-                candidate.stepsJson != skill.stepsJson
+            if (raw != null) {
+                val candidate = SkillEngine.parseSynthesizedSkillJson(raw, skill.name)
+                if (candidate != null) {
+                    val upgradedMode = candidate.modeEnum()
+                    val shouldApply = upgradedMode.speedBonus > skill.modeEnum().speedBonus ||
+                        candidate.stepsJson != skill.stepsJson
+                    if (shouldApply) {
+                        val refreshedScore = SkillEngine.computeEvolutionScore(
+                            successCount = skill.successCount,
+                            failCount = 0,
+                            avgDurationMs = skill.avgDurationMs,
+                            mode = upgradedMode
+                        )
+                        return skill.copy(
+                            stepsJson = candidate.stepsJson,
+                            mode = upgradedMode.name,
+                            failCount = 0,
+                            evolutionScore = refreshedScore,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    }
+                }
+            }
 
-            if (!shouldApply) return null
+            // Deterministic offline self-optimization fallback (works at ₹0 with zero internet)
+            return optimizeSkillDeterministically(skill)
+        }
+
+        fun optimizeSkillDeterministically(skill: SkillEntity): SkillEntity? {
+            val steps = skill.parsedSteps()
+            if (steps.isEmpty()) return null
+
+            val cleaned = mutableListOf<SkillStep>()
+            for (step in steps) {
+                val prev = cleaned.lastOrNull()
+                if (step.type == SkillStepType.WAIT && prev?.type == SkillStepType.WAIT) {
+                    continue
+                }
+                val tightenedDelay = step.delayMs.coerceIn(0L, 600L)
+                cleaned.add(step.copy(delayMs = tightenedDelay))
+            }
+
+            // Upgrade OPEN_APP to targetPackage if known and valid
+            val upgraded = cleaned.map { step ->
+                if (step.type == SkillStepType.OPEN_APP &&
+                    !step.target.contains(".") &&
+                    skill.targetPackage.contains(".")
+                ) {
+                    step.copy(target = skill.targetPackage)
+                } else {
+                    step
+                }
+            }
+
+            val newJson = SkillStepCodec.toJson(upgraded)
+            val newMode = SkillStepCodec.inferMode(upgraded)
+            val changed = newJson != skill.stepsJson ||
+                newMode.name != skill.mode ||
+                skill.failCount > 0
+
+            if (!changed) return null
 
             val refreshedScore = SkillEngine.computeEvolutionScore(
                 successCount = skill.successCount,
-                failCount = 0, // Reset stale failures after Dream Mode upgrade
-                avgDurationMs = skill.avgDurationMs,
-                mode = upgradedMode
+                failCount = 0,
+                avgDurationMs = skill.avgDurationMs.coerceAtMost(900L),
+                mode = newMode
             )
             return skill.copy(
-                stepsJson = candidate.stepsJson,
-                mode = upgradedMode.name,
+                stepsJson = newJson,
+                mode = newMode.name,
                 failCount = 0,
                 evolutionScore = refreshedScore,
                 updatedAt = System.currentTimeMillis()
@@ -270,9 +331,58 @@ class DreamModeWorker(
                 imageBytes = null,
                 systemInstruction = "Output strict JSON only for GokuAgent Skill.",
                 includeGoogleSearchTool = false
-            ).getOrNull() ?: return null
+            ).getOrNull()
 
-            return SkillEngine.parseSynthesizedSkillJson(raw, displayLabel)
+            if (raw != null) {
+                SkillEngine.parseSynthesizedSkillJson(raw, displayLabel)?.let { return it }
+            }
+
+            // Deterministic offline synthesis for frequent voice commands matched by Tier-1 Reflex
+            return synthesizeOfflineHabitSkill(displayLabel)
+        }
+
+        fun synthesizeOfflineHabitSkill(displayLabel: String): SkillEntity? {
+            val reflex = BrainRouter.matchFastOfflineReflex(displayLabel) ?: return null
+            val steps: List<SkillStep> = when (reflex.type) {
+                com.arif.goku.action.GokuActionType.TOGGLE_SETTING -> {
+                    val on = reflex.enabled ?: true
+                    when (reflex.setting.lowercase()) {
+                        "wifi" -> listOf(
+                            SkillStep(
+                                SkillStepType.ADB_SHELL,
+                                value = if (on) "svc wifi enable" else "svc wifi disable",
+                                delayMs = 200L
+                            )
+                        )
+                        "bluetooth" -> listOf(
+                            SkillStep(
+                                SkillStepType.ADB_SHELL,
+                                value = if (on) "cmd bluetooth_manager enable" else "cmd bluetooth_manager disable",
+                                delayMs = 200L
+                            )
+                        )
+                        else -> listOf(
+                            SkillStep(SkillStepType.INTENT_URI, target = "android.settings.SETTINGS", delayMs = 250L)
+                        )
+                    }
+                }
+                com.arif.goku.action.GokuActionType.OPEN_APP -> {
+                    if (reflex.target.isBlank()) return null
+                    listOf(SkillStep(SkillStepType.OPEN_APP, target = reflex.target, delayMs = 250L))
+                }
+                else -> return null
+            }
+
+            val mode = SkillStepCodec.inferMode(steps)
+            return SkillEntity(
+                name = displayLabel.take(36),
+                triggerPhrases = displayLabel.lowercase(),
+                targetPackage = "",
+                stepsJson = SkillStepCodec.toJson(steps),
+                mode = mode.name,
+                evolutionScore = SkillEngine.computeEvolutionScore(1, 0, 500L, mode),
+                updatedAt = System.currentTimeMillis()
+            )
         }
 
         private fun postMorningDreamNotification(context: Context, summaryHindi: String) {
@@ -313,33 +423,39 @@ object DreamModeScheduler {
     }
 
     fun scheduleOvernight(context: Context) {
-        val request = PeriodicWorkRequestBuilder<DreamModeWorker>(24, TimeUnit.HOURS)
-            .setConstraints(buildOvernightConstraints())
-            .build()
-        WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
-            DreamModeWorker.UNIQUE_PERIODIC_WORK_NAME,
-            ExistingPeriodicWorkPolicy.UPDATE,
-            request
-        )
+        runCatching {
+            val request = PeriodicWorkRequestBuilder<DreamModeWorker>(24, TimeUnit.HOURS)
+                .setConstraints(buildOvernightConstraints())
+                .build()
+            WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
+                DreamModeWorker.UNIQUE_PERIODIC_WORK_NAME,
+                ExistingPeriodicWorkPolicy.UPDATE,
+                request
+            )
+        }
     }
 
     fun cancelOvernight(context: Context) {
-        WorkManager.getInstance(context.applicationContext)
-            .cancelUniqueWork(DreamModeWorker.UNIQUE_PERIODIC_WORK_NAME)
+        runCatching {
+            WorkManager.getInstance(context.applicationContext)
+                .cancelUniqueWork(DreamModeWorker.UNIQUE_PERIODIC_WORK_NAME)
+        }
     }
 
     fun triggerImmediateDream(context: Context) {
-        val request = OneTimeWorkRequestBuilder<DreamModeWorker>()
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
-                    .build()
+        runCatching {
+            val request = OneTimeWorkRequestBuilder<DreamModeWorker>()
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
+                        .build()
+                )
+                .build()
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                DreamModeWorker.UNIQUE_IMMEDIATE_WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
+                request
             )
-            .build()
-        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
-            DreamModeWorker.UNIQUE_IMMEDIATE_WORK_NAME,
-            ExistingWorkPolicy.REPLACE,
-            request
-        )
+        }
     }
 }

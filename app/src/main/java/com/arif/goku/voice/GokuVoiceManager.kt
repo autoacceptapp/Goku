@@ -56,6 +56,7 @@ class GokuVoiceManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionGeneration = AtomicInteger(0)
     private val startListenLock = Any()
+    private val voicePauseOwner = "goku_voice_manager_${System.identityHashCode(this)}"
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
@@ -115,17 +116,11 @@ class GokuVoiceManager(
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
-                            _status.value = _status.value.copy(
-                                engineState = VoiceEngineState.IDLE,
-                                audioLevel = 0f
-                            )
+                            handleTtsError(utteranceId)
                         }
 
                         override fun onError(utteranceId: String?, errorCode: Int) {
-                            _status.value = _status.value.copy(
-                                engineState = VoiceEngineState.IDLE,
-                                audioLevel = 0f
-                            )
+                            handleTtsError(utteranceId)
                         }
                     })
                     _status.value = _status.value.copy(
@@ -226,33 +221,45 @@ class GokuVoiceManager(
         cancelContinuousTimer()
 
         mainHandler.post {
+            if (isDestroyed || sessionGeneration.get() != gen) {
+                return@post
+            }
             stopRecognizerInternal()
-            WakeWordBridge.setCapturePaused(true)
+            WakeWordBridge.setCapturePaused(true, owner = voicePauseOwner)
             val tts = textToSpeech
             if (tts == null) {
-                WakeWordBridge.setCapturePaused(false)
-                _status.value = _status.value.copy(engineState = VoiceEngineState.IDLE)
+                WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
+                _status.value = _status.value.copy(engineState = VoiceEngineState.IDLE, audioLevel = 0f)
                 val cb = pendingUtteranceCallback?.takeIf { it.first == gen }?.second
                 pendingUtteranceCallback = null
                 cb?.invoke()
                 return@post
             }
             // Enforce Hindi locale & Smart Context / Persona pitch + volume/rate before speaking
-            tts.language = HINDI_LOCALE
-            tts.setPitch((overridePitch ?: currentVoicePitch).coerceIn(0.6f, 1.5f))
-            tts.setSpeechRate((overrideSpeed ?: currentSpeechRate).coerceIn(0.6f, 1.5f))
-            val params = Bundle().apply {
-                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, currentTtsVolume)
-            }
+            val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceIn(500, 3500)
+            val speakable = if (cleaned.length > maxLen) cleaned.take(maxLen) else cleaned
             val contFlag = if (reopenMicAfterSpeaking && isContinuousModeEnabled()) "1" else "0"
             val utteranceId = "$gen:${UUID.randomUUID()}:cont=$contFlag"
-            _status.value = _status.value.copy(
-                engineState = VoiceEngineState.SPEAKING,
-                partialTranscript = "",
-                audioLevel = 0.55f,
-                continuousSecondsLeft = 0
-            )
-            tts.speak(cleaned, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+            val speakResult = try {
+                tts.language = HINDI_LOCALE
+                tts.setPitch((overridePitch ?: currentVoicePitch).coerceIn(0.6f, 1.5f))
+                tts.setSpeechRate((overrideSpeed ?: currentSpeechRate).coerceIn(0.6f, 1.5f))
+                val params = Bundle().apply {
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, currentTtsVolume)
+                }
+                _status.value = _status.value.copy(
+                    engineState = VoiceEngineState.SPEAKING,
+                    partialTranscript = "",
+                    audioLevel = 0.55f,
+                    continuousSecondsLeft = 0
+                )
+                tts.speak(speakable, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+            } catch (_: Exception) {
+                TextToSpeech.ERROR
+            }
+            if (speakResult == TextToSpeech.ERROR) {
+                handleTtsError(utteranceId)
+            }
         }
     }
 
@@ -287,7 +294,7 @@ class GokuVoiceManager(
                 isStartingListening = false
                 return@post
             }
-            WakeWordBridge.setCapturePaused(true)
+            WakeWordBridge.setCapturePaused(true, owner = voicePauseOwner)
             textToSpeech?.stop()
             stopRecognizerInternal()
 
@@ -331,7 +338,7 @@ class GokuVoiceManager(
                 }
             } catch (_: Exception) {
                 isStartingListening = false
-                WakeWordBridge.setCapturePaused(false)
+                WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
                 _status.value = _status.value.copy(
                     engineState = VoiceEngineState.IDLE,
                     audioLevel = 0f,
@@ -349,7 +356,7 @@ class GokuVoiceManager(
         mainHandler.post {
             stopRecognizerInternal()
             if (_status.value.engineState != VoiceEngineState.SPEAKING) {
-                WakeWordBridge.setCapturePaused(false)
+                WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
                 _status.value = _status.value.copy(
                     engineState = VoiceEngineState.IDLE,
                     partialTranscript = "",
@@ -374,7 +381,7 @@ class GokuVoiceManager(
             } catch (_: Exception) {
             }
             stopRecognizerInternal()
-            WakeWordBridge.setCapturePaused(false)
+            WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
             _status.value = _status.value.copy(
                 engineState = VoiceEngineState.IDLE,
                 partialTranscript = "",
@@ -396,6 +403,36 @@ class GokuVoiceManager(
         }
     }
 
+    private fun handleTtsError(utteranceId: String?) {
+        val expectedGen = utteranceId?.substringBefore(":")?.toIntOrNull()
+        val isCurrentGen = expectedGen == null || expectedGen == sessionGeneration.get()
+        if (!isCurrentGen) return
+
+        val callback = if (expectedGen != null) {
+            pendingUtteranceCallback?.takeIf { it.first == expectedGen }?.second
+        } else {
+            pendingUtteranceCallback?.second
+        }
+        if (callback != null) {
+            pendingUtteranceCallback = null
+        }
+
+        WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
+        _status.value = _status.value.copy(
+            engineState = VoiceEngineState.IDLE,
+            audioLevel = 0f,
+            continuousSecondsLeft = 0
+        )
+
+        if (callback != null && !isDestroyed) {
+            scope.launch {
+                if (!isDestroyed && (expectedGen == null || sessionGeneration.get() == expectedGen)) {
+                    callback()
+                }
+            }
+        }
+    }
+
     private fun handleTtsFinished(expectedGen: Int?, allowContinuous: Boolean) {
         if (isDestroyed) return
         if (expectedGen == null || expectedGen != sessionGeneration.get()) return
@@ -403,6 +440,7 @@ class GokuVoiceManager(
         val callback = pendingUtteranceCallback?.takeIf { it.first == expectedGen }?.second
         if (callback != null) {
             pendingUtteranceCallback = null
+            WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
             _status.value = _status.value.copy(
                 engineState = VoiceEngineState.IDLE,
                 audioLevel = 0f,
@@ -432,7 +470,7 @@ class GokuVoiceManager(
                 }
             }
         } else {
-            WakeWordBridge.setCapturePaused(false)
+            WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
             _status.value = _status.value.copy(
                 engineState = VoiceEngineState.IDLE,
                 audioLevel = 0f,
@@ -502,7 +540,7 @@ class GokuVoiceManager(
             if (sessionGeneration.get() != gen) return
             cancelContinuousTimer()
             stopRecognizerInternal()
-            WakeWordBridge.setCapturePaused(false)
+            WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
             val wasContinuous = _status.value.engineState == VoiceEngineState.CONTINUOUS_LISTENING
             _status.value = _status.value.copy(
                 engineState = VoiceEngineState.IDLE,
@@ -535,7 +573,7 @@ class GokuVoiceManager(
             if (sessionGeneration.get() != gen) return
             cancelContinuousTimer()
             stopRecognizerInternal()
-            WakeWordBridge.setCapturePaused(false)
+            WakeWordBridge.setCapturePaused(false, owner = voicePauseOwner)
 
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val spoken = matches?.firstOrNull().orEmpty().trim()

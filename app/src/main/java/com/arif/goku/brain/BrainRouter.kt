@@ -10,6 +10,7 @@ import com.arif.goku.data.db.PersonaManager
 import com.arif.goku.data.db.PersonaPresets
 import com.arif.goku.overlay.ScreenHighlightBox
 import com.arif.goku.persona.PersonaPromptBuilder
+import com.arif.goku.system.AutonomyCoordinator
 import com.arif.goku.system.FocusShieldManager
 import com.arif.goku.vision.CameraVisionEngine
 import kotlinx.coroutines.CancellationException
@@ -173,7 +174,22 @@ class BrainRouter(
             )
         }
 
-        // 4. Offline Reflex-only fallback when offline and no local .task/.litertlm model imported
+        // 4. Built-in offline self-status, time/date & capability answers (0-cost, self-independent)
+        val offlineSelfReply = AutonomyCoordinator.matchOfflineSelfIntent(
+            rawInput = cleaned,
+            activeBrainTier = activeTier
+        )
+        if (offlineSelfReply != null) {
+            return BrainRouteResult.BrainResponse(
+                tier = ActiveBrainTier.OFFLINE_REFLEX,
+                text = offlineSelfReply,
+                spokenText = offlineSelfReply,
+                action = null,
+                injectedMemoryCount = 0
+            )
+        }
+
+        // 5. Offline Reflex-only fallback when offline and no local .task/.litertlm model imported
         val hint = if (geminiClient.checkBrainStatus() == BrainConnectionStatus.NO_API_KEY) {
             "Offline Reflex mode active hai (Torch, Wi-Fi, Alarm, Open App, Call, Kaam Mode ready). Chat ke liye Settings -> Brain mein Gemini API Key ya Offline .task/.litertlm model add karein."
         } else {

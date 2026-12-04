@@ -212,6 +212,8 @@ class WakeWordService : Service() {
     private var captureJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var verifierRecognizer: SpeechRecognizer? = null
+    private var verifyTimeoutRunnable: Runnable? = null
+    private var initFailed = false
 
     @Volatile
     private var isVerifyingSpeech = false
@@ -223,15 +225,27 @@ class WakeWordService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        securePrefs = SecurePrefs(applicationContext)
-        smartContextManager = SmartContextManager(applicationContext, securePrefs)
-        kwsModelManager = KwsModelManager(applicationContext)
-        ensureNotificationChannel()
+        try {
+            securePrefs = SecurePrefs(applicationContext)
+            smartContextManager = SmartContextManager(applicationContext, securePrefs)
+            kwsModelManager = KwsModelManager(applicationContext)
+            ensureNotificationChannel()
+        } catch (_: Throwable) {
+            initFailed = true
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (initFailed) {
+            WakeWordBridge.setServiceRunning(false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         if (intent?.action == ACTION_STOP_WAKE_WORD) {
-            securePrefs.setWakeWordEnabled(false)
+            if (::securePrefs.isInitialized) {
+                securePrefs.setWakeWordEnabled(false)
+            }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -245,14 +259,20 @@ class WakeWordService : Service() {
         }
 
         val notification = buildForegroundNotification("Listening for \"Hey Goku\" & \"Goku Stop\"")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (_: Throwable) {
+            WakeWordBridge.setServiceRunning(false)
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         acquirePartialWakeLock()
@@ -569,11 +589,14 @@ class WakeWordService : Service() {
                 recognizer.startListening(intent)
 
                 // Safety watchdog timeout so AudioRecord resumes cleanly if recognizer hangs
-                mainHandler.postDelayed({
+                verifyTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                val watchdog = Runnable {
                     if (isVerifyingSpeech) {
                         finishVerification()
                     }
-                }, VERIFY_TIMEOUT_MS)
+                }
+                verifyTimeoutRunnable = watchdog
+                mainHandler.postDelayed(watchdog, VERIFY_TIMEOUT_MS)
             } catch (_: Exception) {
                 finishVerification()
             }
@@ -592,6 +615,8 @@ class WakeWordService : Service() {
     }
 
     private fun finishVerification() {
+        verifyTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        verifyTimeoutRunnable = null
         cleanupVerifierRecognizer()
         isVerifyingSpeech = false
     }
@@ -752,6 +777,8 @@ class WakeWordService : Service() {
         captureJob?.cancel()
         serviceScope.cancel()
         mainHandler.post { cleanupVerifierRecognizer() }
+        verifyTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        verifyTimeoutRunnable = null
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {
@@ -793,12 +820,14 @@ class WakeWordService : Service() {
 
         fun stop(context: Context) {
             try {
-                val intent = Intent(context, WakeWordService::class.java).apply {
-                    action = ACTION_STOP_WAKE_WORD
-                }
-                context.startService(intent)
-            } catch (_: Exception) {
+                SecurePrefs(context.applicationContext).setWakeWordEnabled(false)
+            } catch (_: Throwable) {
             }
+            try {
+                context.stopService(Intent(context, WakeWordService::class.java))
+            } catch (_: Throwable) {
+            }
+            WakeWordBridge.setServiceRunning(false)
         }
     }
 }

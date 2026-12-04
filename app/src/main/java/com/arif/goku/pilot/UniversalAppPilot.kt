@@ -421,7 +421,7 @@ class AndroidPilotObserver(
         // 2. Secondary: Local ADB `uiautomator dump` XML node extraction
         if (adbManager.isConnected) {
             val dumpRes = adbManager.executeShellCommand(
-                "uiautomator dump /sdcard/goku_ui.xml >/dev/null 2>&1 && cat /sdcard/goku_ui.xml"
+                "uiautomator dump /sdcard/goku_ui.xml >/dev/null 2>&1 && cat /sdcard/goku_ui.xml && rm -f /sdcard/goku_ui.xml"
             )
             val xml = dumpRes.getOrNull().orEmpty()
             val parsedAdbNodes = parseUiAutomatorXml(xml)
@@ -439,7 +439,11 @@ class AndroidPilotObserver(
         }
 
         // 3. Fallback: Screen Vision JPEG capture (Android 11+ Accessibility takeScreenshot or ADB screencap)
-        if (allowVisionFallback) {
+        val isSensitiveScreen = com.arif.goku.safety.ScreenMistakeBlocker.isSensitiveAppOrScreen(
+            packageName = pkg,
+            visibleTexts = accessSummary?.visibleTexts.orEmpty()
+        )
+        if (allowVisionFallback && !isSensitiveScreen) {
             val jpegBytes = GokuAccessibilityService.captureScreenJpegBytes(maxWidth = 720, quality = 65)
                 ?: captureViaAdbScreencap(maxWidth = 720, quality = 65)
             if (jpegBytes != null && jpegBytes.isNotEmpty()) {
@@ -520,9 +524,17 @@ class AndroidPilotObserver(
             if (label.isBlank()) continue
             val b = boundsAttr.find(tag)
             val coords = if (b != null) {
-                val cx = (b.groupValues[1].toInt() + b.groupValues[3].toInt()) / 2
-                val cy = (b.groupValues[2].toInt() + b.groupValues[4].toInt()) / 2
-                "@($cx,$cy)"
+                val x1 = b.groupValues[1].toIntOrNull()
+                val y1 = b.groupValues[2].toIntOrNull()
+                val x2 = b.groupValues[3].toIntOrNull()
+                val y2 = b.groupValues[4].toIntOrNull()
+                if (x1 != null && y1 != null && x2 != null && y2 != null) {
+                    val cx = (x1 + x2) / 2
+                    val cy = (y1 + y2) / 2
+                    "@($cx,$cy)"
+                } else {
+                    ""
+                }
             } else {
                 ""
             }

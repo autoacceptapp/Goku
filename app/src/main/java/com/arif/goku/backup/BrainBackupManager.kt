@@ -120,7 +120,21 @@ class BrainBackupManager(
             runCatching {
                 val inputStream = appContext.contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("Selected .goku file open nahi ho payi.")
-                val rawEnvelope = inputStream.use { it.bufferedReader(Charsets.UTF_8).readText() }
+                val rawEnvelope = inputStream.use { stream ->
+                    val buffer = ByteArray(8192)
+                    val out = java.io.ByteArrayOutputStream()
+                    var total = 0
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read == -1) break
+                        total += read
+                        if (total > MAX_BACKUP_BYTES) {
+                            throw IllegalStateException("Backup file 10 MB limit se badi hai.")
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                    out.toByteArray().toString(Charsets.UTF_8)
+                }
                 val payload = decryptPayload(rawEnvelope, passphrase.trim())
                 restorePayloadIntoRoom(payload)
             }
@@ -275,10 +289,15 @@ class BrainBackupManager(
             restoredMemories++
         }
 
+        val existingHabitKeys = habitDao.getRecentEventsSnapshot(limit = 1000)
+            .mapTo(HashSet()) { Triple(it.actionType, it.targetPackageOrCommand, it.timestamp) }
         var restoredHabits = 0
         for (habit in payload.habits) {
-            habitDao.insertHabitEvent(habit.copy(id = 0L))
-            restoredHabits++
+            val key = Triple(habit.actionType, habit.targetPackageOrCommand, habit.timestamp)
+            if (existingHabitKeys.add(key)) {
+                habitDao.insertHabitEvent(habit.copy(id = 0L))
+                restoredHabits++
+            }
         }
 
         val summary = "Restored $restoredSkills skills, $restoredMemories memories, $restoredHabits habits."
@@ -302,6 +321,7 @@ class BrainBackupManager(
         private const val GCM_TAG_BITS = 128
         private const val SALT_BYTES = 16
         private const val IV_BYTES = 12
+        private const val MAX_BACKUP_BYTES = 10 * 1024 * 1024 // 10 MB
 
         fun serializePayload(payload: BrainBackupPayload): String {
             val root = JSONObject()
@@ -471,9 +491,13 @@ class BrainBackupManager(
 
         private fun deriveAesKey(passphrase: String, salt: ByteArray, iterations: Int): SecretKeySpec {
             val spec = PBEKeySpec(passphrase.toCharArray(), salt, iterations, AES_KEY_BITS)
-            val factory = SecretKeyFactory.getInstance(PBKDF2_ALGO)
-            val keyBytes = factory.generateSecret(spec).encoded
-            return SecretKeySpec(keyBytes, "AES")
+            return try {
+                val factory = SecretKeyFactory.getInstance(PBKDF2_ALGO)
+                val keyBytes = factory.generateSecret(spec).encoded
+                SecretKeySpec(keyBytes, "AES")
+            } finally {
+                spec.clearPassword()
+            }
         }
     }
 }

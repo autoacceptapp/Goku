@@ -117,6 +117,7 @@ class GokuAccessibilityService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (!isHighPriority && now - lastSignalEmitMs < 900L) return
         if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED && now - lastSignalEmitMs < 600L) return
+        if (eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED && now - lastSignalEmitMs < 400L) return
         lastSignalEmitMs = now
 
         val sourceNode = event.source
@@ -282,49 +283,55 @@ class GokuAccessibilityService : AccessibilityService() {
          * of package name, visible texts, clickable buttons, and editable input fields.
          */
         fun readScreenSummary(): ScreenSummary? {
-            val service = instanceRef.get() ?: return null
-            val root = service.rootInActiveWindow ?: return null
+            return try {
+                val service = instanceRef.get() ?: return null
+                val root = service.rootInActiveWindow ?: return null
 
-            val pkgName = root.packageName?.toString().orEmpty()
-                .ifBlank { _currentForegroundPackage.value }
-            val visibleTexts = LinkedHashSet<String>()
-            val clickableItems = LinkedHashSet<String>()
-            val inputFields = LinkedHashSet<String>()
+                val pkgName = root.packageName?.toString().orEmpty()
+                    .ifBlank { _currentForegroundPackage.value }
+                val visibleTexts = LinkedHashSet<String>()
+                val clickableItems = LinkedHashSet<String>()
+                val inputFields = LinkedHashSet<String>()
 
-            val queue = ArrayDeque<AccessibilityNodeInfo>()
-            queue.add(root)
-            var visited = 0
+                val queue = ArrayDeque<AccessibilityNodeInfo>()
+                queue.add(root)
+                var visited = 0
 
-            while (queue.isNotEmpty() && visited < MAX_TREE_NODES) {
-                val node = queue.removeFirst()
-                visited++
+                while (queue.isNotEmpty() && visited < MAX_TREE_NODES) {
+                    val node = queue.removeFirst()
+                    visited++
+                    try {
+                        if (node.isVisibleToUser) {
+                            val label = extractNodeLabel(node)
+                            if (node.isEditable) {
+                                val hint = node.hintText?.toString()?.trim().orEmpty()
+                                val fieldDesc = label.ifBlank { hint }.ifBlank { "Text Field" }
+                                inputFields.add(fieldDesc.take(60))
+                            } else if (node.isClickable && label.isNotBlank()) {
+                                clickableItems.add(label.take(60))
+                            } else if (label.isNotBlank()) {
+                                visibleTexts.add(label.take(80))
+                            }
+                        }
 
-                if (node.isVisibleToUser) {
-                    val label = extractNodeLabel(node)
-                    if (node.isEditable) {
-                        val hint = node.hintText?.toString()?.trim().orEmpty()
-                        val fieldDesc = label.ifBlank { hint }.ifBlank { "Text Field" }
-                        inputFields.add(fieldDesc.take(60))
-                    } else if (node.isClickable && label.isNotBlank()) {
-                        clickableItems.add(label.take(60))
-                    } else if (label.isNotBlank()) {
-                        visibleTexts.add(label.take(80))
+                        for (i in 0 until node.childCount) {
+                            node.getChild(i)?.let { queue.add(it) }
+                        }
+                    } catch (_: Throwable) {
                     }
                 }
 
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { queue.add(it) }
-                }
+                val summary = ScreenSummary(
+                    packageName = pkgName,
+                    visibleTexts = visibleTexts.toList(),
+                    clickableItems = clickableItems.toList(),
+                    inputFields = inputFields.toList()
+                )
+                _lastActionStatus.value = "Read screen: $pkgName (${clickableItems.size} buttons, ${inputFields.size} inputs)"
+                summary
+            } catch (_: Throwable) {
+                null
             }
-
-            val summary = ScreenSummary(
-                packageName = pkgName,
-                visibleTexts = visibleTexts.toList(),
-                clickableItems = clickableItems.toList(),
-                inputFields = inputFields.toList()
-            )
-            _lastActionStatus.value = "Read screen: $pkgName (${clickableItems.size} buttons, ${inputFields.size} inputs)"
-            return summary
         }
 
         /**
@@ -332,42 +339,49 @@ class GokuAccessibilityService : AccessibilityService() {
          * and Form Auto-Fill Co-Pilot.
          */
         fun readDetailedUiNodes(limit: Int = 55): List<UiNodeSnapshot> {
-            val service = instanceRef.get() ?: return emptyList()
-            val root = service.rootInActiveWindow ?: return emptyList()
+            return try {
+                val service = instanceRef.get() ?: return emptyList()
+                val root = service.rootInActiveWindow ?: return emptyList()
 
-            val results = mutableListOf<UiNodeSnapshot>()
-            val queue = ArrayDeque<AccessibilityNodeInfo>()
-            queue.add(root)
-            var visited = 0
+                val results = mutableListOf<UiNodeSnapshot>()
+                val queue = ArrayDeque<AccessibilityNodeInfo>()
+                queue.add(root)
+                var visited = 0
 
-            while (queue.isNotEmpty() && visited < MAX_TREE_NODES && results.size < limit) {
-                val node = queue.removeFirst()
-                visited++
-                if (node.isVisibleToUser) {
-                    val label = extractNodeLabel(node).take(60)
-                    val hint = node.hintText?.toString()?.trim().orEmpty().take(50)
-                    if (label.isNotBlank() || hint.isNotBlank() || node.isEditable) {
-                        val rect = Rect()
-                        node.getBoundsInScreen(rect)
-                        if (!rect.isEmpty) {
-                            results.add(
-                                UiNodeSnapshot(
-                                    label = label,
-                                    hint = hint,
-                                    centerX = rect.centerX(),
-                                    centerY = rect.centerY(),
-                                    isClickable = node.isClickable,
-                                    isEditable = node.isEditable
-                                )
-                            )
+                while (queue.isNotEmpty() && visited < MAX_TREE_NODES && results.size < limit) {
+                    val node = queue.removeFirst()
+                    visited++
+                    try {
+                        if (node.isVisibleToUser) {
+                            val label = extractNodeLabel(node).take(60)
+                            val hint = node.hintText?.toString()?.trim().orEmpty().take(50)
+                            if (label.isNotBlank() || hint.isNotBlank() || node.isEditable) {
+                                val rect = Rect()
+                                node.getBoundsInScreen(rect)
+                                if (!rect.isEmpty) {
+                                    results.add(
+                                        UiNodeSnapshot(
+                                            label = label,
+                                            hint = hint,
+                                            centerX = rect.centerX(),
+                                            centerY = rect.centerY(),
+                                            isClickable = node.isClickable,
+                                            isEditable = node.isEditable
+                                        )
+                                    )
+                                }
+                            }
                         }
+                        for (i in 0 until node.childCount) {
+                            node.getChild(i)?.let { queue.add(it) }
+                        }
+                    } catch (_: Throwable) {
                     }
                 }
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { queue.add(it) }
-                }
+                results
+            } catch (_: Throwable) {
+                emptyList()
             }
-            return results
         }
 
         /**
@@ -453,7 +467,14 @@ class GokuAccessibilityService : AccessibilityService() {
                                         } catch (_: Throwable) {
                                         }
                                     }
-                                    if (cont.isActive) cont.resume(softBitmap)
+                                    if (cont.isActive) {
+                                        cont.resume(softBitmap)
+                                    } else {
+                                        try {
+                                            softBitmap?.recycle()
+                                        } catch (_: Throwable) {
+                                        }
+                                    }
                                 }
 
                                 override fun onFailure(errorCode: Int) {
@@ -500,40 +521,46 @@ class GokuAccessibilityService : AccessibilityService() {
          * clickable parent if necessary, and performs a click (falling back to a coordinate tap).
          */
         fun clickNodeByText(query: String): Boolean {
-            val cleaned = query.trim()
-            if (cleaned.isEmpty()) return false
-            val service = instanceRef.get() ?: return false
-            val root = service.rootInActiveWindow ?: return false
+            return try {
+                val cleaned = query.trim()
+                if (cleaned.isEmpty()) return false
+                val service = instanceRef.get() ?: return false
+                val root = service.rootInActiveWindow ?: return false
 
-            val candidates = findMatchingNodes(root, cleaned)
-            for (node in candidates) {
-                // Direct or ancestor click
-                var target: AccessibilityNodeInfo? = node
-                var depth = 0
-                while (target != null && depth < 5) {
-                    if (target.isClickable && target.isEnabled) {
-                        if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                val candidates = findMatchingNodes(root, cleaned)
+                for (node in candidates) {
+                    // Direct or ancestor click
+                    var target: AccessibilityNodeInfo? = node
+                    var depth = 0
+                    while (target != null && depth < 5) {
+                        val clicked = runCatching {
+                            target.isClickable && target.isEnabled &&
+                                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        }.getOrDefault(false)
+                        if (clicked) {
                             _lastActionStatus.value = "Clicked '$cleaned'"
                             return true
                         }
+                        target = runCatching { target.parent }.getOrNull()
+                        depth++
                     }
-                    target = target.parent
-                    depth++
+
+                    // Fallback: gesture tap at node's center bounds
+                    val rect = Rect()
+                    runCatching { node.getBoundsInScreen(rect) }
+                    if (!rect.isEmpty && rect.centerX() > 0 && rect.centerY() > 0) {
+                        if (tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())) {
+                            _lastActionStatus.value = "Tapped '$cleaned' at (${rect.centerX()}, ${rect.centerY()})"
+                            return true
+                        }
+                    }
                 }
 
-                // Fallback: gesture tap at node's center bounds
-                val rect = Rect()
-                node.getBoundsInScreen(rect)
-                if (!rect.isEmpty && rect.centerX() > 0 && rect.centerY() > 0) {
-                    if (tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())) {
-                        _lastActionStatus.value = "Tapped '$cleaned' at (${rect.centerX()}, ${rect.centerY()})"
-                        return true
-                    }
-                }
+                _lastActionStatus.value = "Could not find clickable item '$cleaned'"
+                false
+            } catch (_: Throwable) {
+                false
             }
-
-            _lastActionStatus.value = "Could not find clickable item '$cleaned'"
-            return false
         }
 
         /**
@@ -541,41 +568,50 @@ class GokuAccessibilityService : AccessibilityService() {
          * text, hint, or contentDescription matches [query].
          */
         fun typeIntoFocusedOrMatchingField(query: String?, text: String): Boolean {
-            val service = instanceRef.get() ?: return false
-            val root = service.rootInActiveWindow ?: return false
+            return try {
+                val service = instanceRef.get() ?: return false
+                val root = service.rootInActiveWindow ?: return false
 
-            var targetNode: AccessibilityNodeInfo? = null
+                var targetNode: AccessibilityNodeInfo? = null
 
-            if (!query.isNullOrBlank()) {
-                targetNode = findEditableNodes(root).firstOrNull { node ->
-                    val label = extractNodeLabel(node)
-                    val hint = node.hintText?.toString().orEmpty()
-                    label.contains(query, ignoreCase = true) || hint.contains(query, ignoreCase = true)
+                if (!query.isNullOrBlank()) {
+                    targetNode = findEditableNodes(root).firstOrNull { node ->
+                        runCatching {
+                            val label = extractNodeLabel(node)
+                            val hint = node.hintText?.toString().orEmpty()
+                            label.contains(query, ignoreCase = true) || hint.contains(query, ignoreCase = true)
+                        }.getOrDefault(false)
+                    }
                 }
-            }
 
-            if (targetNode == null) {
-                targetNode = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                    ?.takeIf { it.isEditable }
-            }
+                if (targetNode == null) {
+                    targetNode = runCatching {
+                        root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+                    }.getOrNull()
+                }
 
-            if (targetNode == null) {
-                targetNode = findEditableNodes(root).firstOrNull { it.isVisibleToUser && it.isEnabled }
-            }
+                if (targetNode == null) {
+                    targetNode = findEditableNodes(root).firstOrNull {
+                        runCatching { it.isVisibleToUser && it.isEnabled }.getOrDefault(false)
+                    }
+                }
 
-            val node = targetNode ?: run {
-                _lastActionStatus.value = "No editable input field found on screen."
-                return false
-            }
+                val node = targetNode ?: run {
+                    _lastActionStatus.value = "No editable input field found on screen."
+                    return false
+                }
 
-            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                }
+                val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                _lastActionStatus.value = if (ok) "Typed text into input field" else "Failed to set text"
+                ok
+            } catch (_: Throwable) {
+                false
             }
-            val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            _lastActionStatus.value = if (ok) "Typed text into input field" else "Failed to set text"
-            return ok
         }
 
         /**
@@ -583,29 +619,33 @@ class GokuAccessibilityService : AccessibilityService() {
          * Uses `ACTION_SCROLL_FORWARD/BACKWARD` first and falls back to a vertical swipe gesture.
          */
         fun scroll(forward: Boolean): Boolean {
-            val service = instanceRef.get() ?: return false
-            val root = service.rootInActiveWindow
-            if (root != null) {
-                val scrollable = findScrollableNode(root)
-                if (scrollable != null) {
-                    val action = if (forward) {
-                        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                    } else {
-                        AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                    }
-                    if (scrollable.performAction(action)) {
-                        _lastActionStatus.value = if (forward) "Scrolled down" else "Scrolled up"
-                        return true
+            return try {
+                val service = instanceRef.get() ?: return false
+                val root = service.rootInActiveWindow
+                if (root != null) {
+                    val scrollable = findScrollableNode(root)
+                    if (scrollable != null) {
+                        val action = if (forward) {
+                            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                        } else {
+                            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                        }
+                        if (runCatching { scrollable.performAction(action) }.getOrDefault(false)) {
+                            _lastActionStatus.value = if (forward) "Scrolled down" else "Scrolled up"
+                            return true
+                        }
                     }
                 }
-            }
 
-            // Gesture swipe fallback using screen metrics
-            val dm = service.resources.displayMetrics
-            val x = dm.widthPixels * 0.5f
-            val startY = if (forward) dm.heightPixels * 0.72f else dm.heightPixels * 0.28f
-            val endY = if (forward) dm.heightPixels * 0.28f else dm.heightPixels * 0.72f
-            return swipe(x, startY, x, endY, 320L)
+                // Gesture swipe fallback using screen metrics
+                val dm = service.resources.displayMetrics
+                val x = dm.widthPixels * 0.5f
+                val startY = if (forward) dm.heightPixels * 0.72f else dm.heightPixels * 0.28f
+                val endY = if (forward) dm.heightPixels * 0.28f else dm.heightPixels * 0.72f
+                swipe(x, startY, x, endY, 320L)
+            } catch (_: Throwable) {
+                false
+            }
         }
 
         /**
@@ -613,13 +653,18 @@ class GokuAccessibilityService : AccessibilityService() {
          */
         fun tapAt(x: Float, y: Float): Boolean {
             val service = instanceRef.get() ?: return false
-            if (x < 0f || y < 0f) return false
-            val path = Path().apply { moveTo(x, y) }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
-            val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            val ok = service.dispatchGesture(gesture, null, null)
-            _lastActionStatus.value = if (ok) "Tap dispatched at (${x.toInt()}, ${y.toInt()})" else "Tap gesture failed"
-            return ok
+            if (!x.isFinite() || !y.isFinite() || x < 0f || y < 0f) return false
+            return try {
+                val path = Path().apply { moveTo(x, y) }
+                val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+                val gesture = GestureDescription.Builder().addStroke(stroke).build()
+                val ok = service.dispatchGesture(gesture, null, null)
+                _lastActionStatus.value = if (ok) "Tap dispatched at (${x.toInt()}, ${y.toInt()})" else "Tap gesture failed"
+                ok
+            } catch (_: Throwable) {
+                _lastActionStatus.value = "Tap gesture failed"
+                false
+            }
         }
 
         /**
@@ -633,22 +678,28 @@ class GokuAccessibilityService : AccessibilityService() {
             durationMs: Long = 300L
         ): Boolean {
             val service = instanceRef.get() ?: return false
-            val clampedDuration = durationMs.coerceIn(80L, 2000L)
-            val path = Path().apply {
-                moveTo(startX.coerceAtLeast(0f), startY.coerceAtLeast(0f))
-                lineTo(endX.coerceAtLeast(0f), endY.coerceAtLeast(0f))
+            if (!startX.isFinite() || !startY.isFinite() || !endX.isFinite() || !endY.isFinite()) return false
+            return try {
+                val clampedDuration = durationMs.coerceIn(80L, 2000L)
+                val path = Path().apply {
+                    moveTo(startX.coerceAtLeast(0f), startY.coerceAtLeast(0f))
+                    lineTo(endX.coerceAtLeast(0f), endY.coerceAtLeast(0f))
+                }
+                val stroke = GestureDescription.StrokeDescription(path, 0L, clampedDuration)
+                val gesture = GestureDescription.Builder().addStroke(stroke).build()
+                val ok = service.dispatchGesture(gesture, null, null)
+                _lastActionStatus.value = if (ok) "Swipe gesture dispatched" else "Swipe gesture failed"
+                ok
+            } catch (_: Throwable) {
+                _lastActionStatus.value = "Swipe gesture failed"
+                false
             }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, clampedDuration)
-            val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            val ok = service.dispatchGesture(gesture, null, null)
-            _lastActionStatus.value = if (ok) "Swipe gesture dispatched" else "Swipe gesture failed"
-            return ok
         }
 
         private fun extractNodeLabel(node: AccessibilityNodeInfo): String {
-            val text = node.text?.toString()?.trim().orEmpty()
+            val text = runCatching { node.text?.toString()?.trim().orEmpty() }.getOrDefault("")
             if (text.isNotBlank()) return text
-            return node.contentDescription?.toString()?.trim().orEmpty()
+            return runCatching { node.contentDescription?.toString()?.trim().orEmpty() }.getOrDefault("")
         }
 
         private fun findMatchingNodes(root: AccessibilityNodeInfo, query: String): List<AccessibilityNodeInfo> {
@@ -661,18 +712,20 @@ class GokuAccessibilityService : AccessibilityService() {
             while (queue.isNotEmpty() && visited < MAX_TREE_NODES) {
                 val node = queue.removeFirst()
                 visited++
-
-                if (node.isVisibleToUser) {
-                    val text = node.text?.toString()?.trim().orEmpty()
-                    val desc = node.contentDescription?.toString()?.trim().orEmpty()
-                    if (text.equals(query, ignoreCase = true) || desc.equals(query, ignoreCase = true)) {
-                        exactMatches.add(node)
-                    } else if (text.contains(query, ignoreCase = true) || desc.contains(query, ignoreCase = true)) {
-                        partialMatches.add(node)
+                try {
+                    if (node.isVisibleToUser) {
+                        val text = node.text?.toString()?.trim().orEmpty()
+                        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                        if (text.equals(query, ignoreCase = true) || desc.equals(query, ignoreCase = true)) {
+                            exactMatches.add(node)
+                        } else if (text.contains(query, ignoreCase = true) || desc.contains(query, ignoreCase = true)) {
+                            partialMatches.add(node)
+                        }
                     }
-                }
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { queue.add(it) }
+                    for (i in 0 until node.childCount) {
+                        node.getChild(i)?.let { queue.add(it) }
+                    }
+                } catch (_: Throwable) {
                 }
             }
             return exactMatches + partialMatches
@@ -687,9 +740,12 @@ class GokuAccessibilityService : AccessibilityService() {
             while (queue.isNotEmpty() && visited < MAX_TREE_NODES) {
                 val node = queue.removeFirst()
                 visited++
-                if (node.isEditable) result.add(node)
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { queue.add(it) }
+                try {
+                    if (node.isEditable) result.add(node)
+                    for (i in 0 until node.childCount) {
+                        node.getChild(i)?.let { queue.add(it) }
+                    }
+                } catch (_: Throwable) {
                 }
             }
             return result
@@ -703,9 +759,12 @@ class GokuAccessibilityService : AccessibilityService() {
             while (queue.isNotEmpty() && visited < MAX_TREE_NODES) {
                 val node = queue.removeFirst()
                 visited++
-                if (node.isScrollable && node.isVisibleToUser) return node
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { queue.add(it) }
+                try {
+                    if (node.isScrollable && node.isVisibleToUser) return node
+                    for (i in 0 until node.childCount) {
+                        node.getChild(i)?.let { queue.add(it) }
+                    }
+                } catch (_: Throwable) {
                 }
             }
             return null

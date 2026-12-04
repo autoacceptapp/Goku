@@ -38,6 +38,7 @@ fun GokuAgentTheme(
     MaterialTheme(
         colorScheme = GokuDarkColorScheme,
         typography = GokuTypography,
+        shapes = GokuShapes,
         content = content
     )
 }

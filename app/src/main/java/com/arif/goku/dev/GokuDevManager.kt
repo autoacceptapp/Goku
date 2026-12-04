@@ -121,6 +121,8 @@ class GokuDevManager(
 
                 _latestBuild.value = report
                 Result.success(report)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 Result.failure(e)
             } finally {
@@ -282,7 +284,7 @@ class GokuDevManager(
                 val run = runs.getJSONObject(0)
                 val workflowName = run.optString("name", "Android Build")
                 val status = run.optString("status", "unknown").lowercase()
-                val conclusion = run.optString("conclusion", "").lowercase()
+                val conclusion = if (run.isNull("conclusion")) "" else run.optString("conclusion", "").lowercase()
                 val runNumber = run.optInt("run_number", 0)
                 val htmlUrl = run.optString("html_url", "https://github.com/$repo/actions")
                 val commitMsg = run.optJSONObject("head_commit")

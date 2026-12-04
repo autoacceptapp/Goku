@@ -245,6 +245,7 @@ class MiniAppBuilderEngine(
                 .replace("<", "&lt;")
                 .replace(">", "&gt;")
                 .replace("\"", "&quot;")
+                .replace("'", "&#39;")
         }
 
         private fun calculatorTemplateHtml(): String = """
@@ -298,8 +299,10 @@ class MiniAppBuilderEngine(
   function calc(){
     try{
       if(!/^[0-9+\-*/.%() ]+$/.test(expr)) return;
+      const res=Function('"use strict";return ('+expr+')')();
+      if(typeof res!=='number'||!isFinite(res)) throw 0;
       h.textContent=expr+' =';
-      expr=String(Function('"use strict";return ('+expr+')')());
+      expr=String(res);
       render();
     }catch(e){ v.textContent='Error'; expr=''; }
   }
@@ -435,16 +438,27 @@ class MiniAppBuilderEngine(
 </div>
 <script>
   const key='goku_mini_${buildSlug(prompt)}';
-  let items=JSON.parse(localStorage.getItem(key)||'[]');
-  function save(){ localStorage.setItem(key, JSON.stringify(items)); draw(); }
+  let items=[];
+  try{ items=JSON.parse(localStorage.getItem(key)||'[]'); if(!Array.isArray(items)) items=[]; }catch(e){ items=[]; }
+  function save(){ try{ localStorage.setItem(key, JSON.stringify(items)); }catch(e){} draw(); }
   function addItem(){ const v=document.getElementById('inp').value.trim(); if(!v) return; items.push({t:v,d:false}); document.getElementById('inp').value=''; save(); }
   function toggle(i){ items[i].d=!items[i].d; save(); }
   function del(i){ items.splice(i,1); save(); }
   function draw(){
-    const ul=document.getElementById('list'); ul.innerHTML='';
+    const ul=document.getElementById('list'); ul.textContent='';
     items.forEach((x,i)=>{
       const li=document.createElement('li');
-      li.innerHTML='<span onclick="toggle('+i+')" class="'+(x.d?'done':'')+'">'+x.t.replace(/</g,'&lt;')+'</span><button style="background:#FF3B5C;color:#fff;min-height:36px" onclick="del('+i+')">X</button>';
+      const sp=document.createElement('span');
+      sp.textContent=String(x.t||'');
+      if(x.d) sp.className='done';
+      sp.style.cursor='pointer';
+      sp.addEventListener('click', ()=>toggle(i));
+      const btn=document.createElement('button');
+      btn.textContent='X';
+      btn.style.cssText='background:#FF3B5C;color:#fff;min-height:36px';
+      btn.addEventListener('click', ()=>del(i));
+      li.appendChild(sp);
+      li.appendChild(btn);
       ul.appendChild(li);
     });
   }

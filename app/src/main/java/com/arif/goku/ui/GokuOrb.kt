@@ -171,12 +171,12 @@ fun GokuOrb(
                     idleBreath
                 }
 
-                // Ambient radial plasma aura
+                // Soft ambient acoustic aura
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            primaryGlow.copy(alpha = 0.34f),
-                            secondaryGlow.copy(alpha = 0.14f),
+                            primaryGlow.copy(alpha = 0.22f),
+                            secondaryGlow.copy(alpha = 0.08f),
                             Color.Transparent
                         ),
                         center = center,
@@ -186,18 +186,27 @@ fun GokuOrb(
                     center = center
                 )
 
-                // Outer rotating segmented HUD arc ring
+                // Hairline outer precision track
+                val trackRadius = maxRadius * 0.89f
+                drawCircle(
+                    color = primaryGlow.copy(alpha = 0.14f),
+                    radius = trackRadius,
+                    center = center,
+                    style = Stroke(width = 1.dp.toPx())
+                )
+
+                // Outer rotating precision telemetry arc ring
                 rotate(degrees = outerRotation, pivot = center) {
                     val arcRadius = maxRadius * 0.87f
                     val arcTopLeft = Offset(center.x - arcRadius, center.y - arcRadius)
                     val arcSize = Size(arcRadius * 2f, arcRadius * 2f)
-                    val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                    val stroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
 
                     for (i in 0 until 3) {
                         drawArc(
-                            color = primaryGlow.copy(alpha = 0.82f),
-                            startAngle = i * 120f + 12f,
-                            sweepAngle = 72f,
+                            color = primaryGlow.copy(alpha = 0.72f),
+                            startAngle = i * 120f + 16f,
+                            sweepAngle = 64f,
                             useCenter = false,
                             topLeft = arcTopLeft,
                             size = arcSize,
@@ -206,26 +215,26 @@ fun GokuOrb(
                     }
                 }
 
-                // Counter-rotating inner energy ring
+                // Counter-rotating inner precision ring
                 rotate(degrees = innerRotation, pivot = center) {
-                    val innerRadius = maxRadius * 0.74f
+                    val innerRadius = maxRadius * 0.75f
                     val innerTopLeft = Offset(center.x - innerRadius, center.y - innerRadius)
                     val innerSize = Size(innerRadius * 2f, innerRadius * 2f)
-                    val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                    val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
 
                     drawArc(
-                        color = secondaryGlow.copy(alpha = 0.75f),
-                        startAngle = 20f,
-                        sweepAngle = 125f,
+                        color = secondaryGlow.copy(alpha = 0.55f),
+                        startAngle = 24f,
+                        sweepAngle = 115f,
                         useCenter = false,
                         topLeft = innerTopLeft,
                         size = innerSize,
                         style = stroke
                     )
                     drawArc(
-                        color = secondaryGlow.copy(alpha = 0.55f),
-                        startAngle = 205f,
-                        sweepAngle = 110f,
+                        color = secondaryGlow.copy(alpha = 0.35f),
+                        startAngle = 210f,
+                        sweepAngle = 98f,
                         useCenter = false,
                         topLeft = innerTopLeft,
                         size = innerSize,
@@ -237,7 +246,7 @@ fun GokuOrb(
                 if (voiceState == VoiceEngineState.CONTINUOUS_LISTENING && continuousSecondsLeft > 0) {
                     val fraction = (continuousSecondsLeft.toFloat() / GokuVoiceManager.CONTINUOUS_WINDOW_SECONDS)
                         .coerceIn(0f, 1f)
-                    val cdRadius = maxRadius * 0.95f
+                    val cdRadius = maxRadius * 0.94f
                     drawArc(
                         color = EmeraldOnline,
                         startAngle = -90f,
@@ -245,17 +254,17 @@ fun GokuOrb(
                         useCenter = false,
                         topLeft = Offset(center.x - cdRadius, center.y - cdRadius),
                         size = Size(cdRadius * 2f, cdRadius * 2f),
-                        style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+                        style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
                     )
                 }
 
-                // Core dark reactor sphere + glowing rim
-                val coreRadius = maxRadius * 0.57f * (0.96f + animatedAudio * 0.08f)
+                // Core dark graphite sphere + subtle specular rim
+                val coreRadius = maxRadius * 0.58f * (0.96f + animatedAudio * 0.07f)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            primaryGlow.copy(alpha = 0.36f),
-                            ObsidianVoid.copy(alpha = 0.94f)
+                            primaryGlow.copy(alpha = 0.24f),
+                            ObsidianVoid.copy(alpha = 0.96f)
                         ),
                         center = center,
                         radius = coreRadius
@@ -264,10 +273,10 @@ fun GokuOrb(
                     center = center
                 )
                 drawCircle(
-                    color = primaryGlow.copy(alpha = 0.9f),
+                    color = primaryGlow.copy(alpha = 0.78f),
                     radius = coreRadius,
                     center = center,
-                    style = Stroke(width = 2.5.dp.toPx())
+                    style = Stroke(width = 2.dp.toPx())
                 )
             }
 
@@ -284,14 +293,14 @@ fun GokuOrb(
                 imageVector = centerIcon,
                 contentDescription = null,
                 tint = primaryGlow,
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier.size((orbSize * 0.24f).coerceIn(30.dp, 44.dp))
             )
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         Text(
-            text = stateLabel.uppercase(),
+            text = stateLabel,
             style = MaterialTheme.typography.labelLarge,
             color = primaryGlow
         )

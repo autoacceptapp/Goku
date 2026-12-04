@@ -1,5 +1,6 @@
 package com.arif.goku.ui
 
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -26,7 +27,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeveloperMode
@@ -47,6 +51,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -100,6 +105,7 @@ import com.arif.goku.safety.BlockedMistakeRecord
 import com.arif.goku.skills.OtaSkillSyncReport
 import com.arif.goku.skills.SkillEngineUiState
 import com.arif.goku.skills.TeachSessionState
+import com.arif.goku.system.AutonomyReadinessState
 import com.arif.goku.system.FocusShieldState
 import com.arif.goku.system.FreezableAppInfo
 import com.arif.goku.system.GhostSettingType
@@ -126,6 +132,7 @@ import java.io.File
 fun SettingsSheet(
     uiState: DashboardUiState,
     userSettings: GokuUserSettings,
+    autonomyState: AutonomyReadinessState = AutonomyReadinessState(),
     voiceStatus: VoiceUiStatus,
     adbStatus: LocalAdbStatus,
     accessibilityActive: Boolean,
@@ -161,6 +168,11 @@ fun SettingsSheet(
     activePersona: PersonaEntity,
     onSelectTab: (SettingsTab) -> Unit,
     onDismiss: () -> Unit,
+    onToggleFullAutonomy: (Boolean) -> Unit = {},
+    onToggleAutoRunHabits: (Boolean) -> Unit = {},
+    onToggleAutoAdbSelfHeal: (Boolean) -> Unit = {},
+    onToggleAutoOverlayStart: (Boolean) -> Unit = {},
+    onRunAutonomySelfHealNow: () -> Unit = {},
     onSelectPersona: (String) -> Unit,
     onUpdatePersonaQuickTuning: (String, String, Float, Float) -> Unit,
     onSaveCustomOrEditedPersona: (String?, String, String, String, String, String, String, Float, Float) -> Unit,
@@ -278,113 +290,153 @@ fun SettingsSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp)
         ) {
-            Text(
-                text = stringResource(R.string.settings_title),
-                style = MaterialTheme.typography.titleLarge,
-                color = ArcCyan
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.settings_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StatusPillMini(
+                            label = autonomyState.modeLabel,
+                            color = if (autonomyState.readinessPercent >= 80) EmeraldOnline else ArcCyan
+                        )
+                        Text(
+                            text = "${autonomyState.activeCount}/${autonomyState.totalChecks} subsystems active",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("settings_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Close Settings",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(12.dp))
 
-            ScrollableTabRow(
-                selectedTabIndex = uiState.activeSettingsTab.ordinal,
-                containerColor = ElevatedHudCard,
-                contentColor = ArcCyan,
-                edgePadding = 4.dp
+            Surface(
+                color = ElevatedHudCard,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, HudOutline)
             ) {
-                Tab(
-                    selected = uiState.activeSettingsTab == SettingsTab.BRAIN,
-                    onClick = { onSelectTab(SettingsTab.BRAIN) },
-                    text = { Text("Brain", style = MaterialTheme.typography.labelLarge) },
-                    modifier = Modifier.testTag("settings_tab_brain")
-                )
-                Tab(
-                    selected = uiState.activeSettingsTab == SettingsTab.PERSONA,
-                    onClick = { onSelectTab(SettingsTab.PERSONA) },
-                    text = {
-                        Text(
-                            text = "Persona (${activePersona.name})",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    },
-                    modifier = Modifier.testTag("settings_tab_persona")
-                )
-                Tab(
-                    selected = uiState.activeSettingsTab == SettingsTab.SKILLS_BACKUP,
-                    onClick = { onSelectTab(SettingsTab.SKILLS_BACKUP) },
-                    text = {
-                        Text(
-                            text = if (skills.isNotEmpty()) "Skills & Backup (${skills.size})" else "Skills & Backup",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    },
-                    modifier = Modifier.testTag("settings_tab_skills_backup")
-                )
-                val activeBgCount = backgroundTasks.count {
-                    it.status == BackgroundTaskStatus.QUEUED || it.status == BackgroundTaskStatus.RUNNING
+                ScrollableTabRow(
+                    selectedTabIndex = uiState.activeSettingsTab.ordinal,
+                    containerColor = Color.Transparent,
+                    contentColor = ArcCyan,
+                    edgePadding = 6.dp,
+                    divider = {}
+                ) {
+                    Tab(
+                        selected = uiState.activeSettingsTab == SettingsTab.BRAIN,
+                        onClick = { onSelectTab(SettingsTab.BRAIN) },
+                        text = { Text("Brain", style = MaterialTheme.typography.labelLarge) },
+                        modifier = Modifier.testTag("settings_tab_brain")
+                    )
+                    Tab(
+                        selected = uiState.activeSettingsTab == SettingsTab.PERSONA,
+                        onClick = { onSelectTab(SettingsTab.PERSONA) },
+                        text = {
+                            Text(
+                                text = "Personas (${activePersona.name})",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        },
+                        modifier = Modifier.testTag("settings_tab_persona")
+                    )
+                    Tab(
+                        selected = uiState.activeSettingsTab == SettingsTab.SKILLS_BACKUP,
+                        onClick = { onSelectTab(SettingsTab.SKILLS_BACKUP) },
+                        text = {
+                            Text(
+                                text = if (skills.isNotEmpty()) "Skills (${skills.size})" else "Skills",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        },
+                        modifier = Modifier.testTag("settings_tab_skills_backup")
+                    )
+                    val activeBgCount = backgroundTasks.count {
+                        it.status == BackgroundTaskStatus.QUEUED || it.status == BackgroundTaskStatus.RUNNING
+                    }
+                    Tab(
+                        selected = uiState.activeSettingsTab == SettingsTab.PILOT_QUEUE,
+                        onClick = { onSelectTab(SettingsTab.PILOT_QUEUE) },
+                        text = {
+                            Text(
+                                text = if (activeBgCount > 0) "Autopilot ($activeBgCount)" else "Autopilot",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        },
+                        modifier = Modifier.testTag("settings_tab_pilot_queue")
+                    )
+                    val callsBadge = when {
+                        smartCallState.phase == SmartCallPhase.RINGING_COUNTDOWN -> " (${smartCallState.countdownSecondsLeft}s)"
+                        callSummaries.isNotEmpty() -> " (${callSummaries.size})"
+                        else -> ""
+                    }
+                    Tab(
+                        selected = uiState.activeSettingsTab == SettingsTab.CALLS_HABITS,
+                        onClick = { onSelectTab(SettingsTab.CALLS_HABITS) },
+                        text = {
+                            Text(
+                                text = "Calls$callsBadge",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        },
+                        modifier = Modifier.testTag("settings_tab_calls_habits")
+                    )
+                    Tab(
+                        selected = uiState.activeSettingsTab == SettingsTab.MEMORY,
+                        onClick = { onSelectTab(SettingsTab.MEMORY) },
+                        text = { Text("Memory (${memories.size})", style = MaterialTheme.typography.labelLarge) },
+                        modifier = Modifier.testTag("settings_tab_memory")
+                    )
+                    Tab(
+                        selected = uiState.activeSettingsTab == SettingsTab.WAKE_FOCUS,
+                        onClick = { onSelectTab(SettingsTab.WAKE_FOCUS) },
+                        text = { Text("Wake", style = MaterialTheme.typography.labelLarge) },
+                        modifier = Modifier.testTag("settings_tab_wake_focus")
+                    )
+                    Tab(
+                        selected = uiState.activeSettingsTab == SettingsTab.DEV,
+                        onClick = { onSelectTab(SettingsTab.DEV) },
+                        text = { Text("Dev", style = MaterialTheme.typography.labelLarge) },
+                        modifier = Modifier.testTag("settings_tab_dev")
+                    )
+                    Tab(
+                        selected = uiState.activeSettingsTab == SettingsTab.ADB,
+                        onClick = { onSelectTab(SettingsTab.ADB) },
+                        text = { Text("ADB", style = MaterialTheme.typography.labelLarge) },
+                        modifier = Modifier.testTag("settings_tab_adb")
+                    )
+                    Tab(
+                        selected = uiState.activeSettingsTab == SettingsTab.CONTROL,
+                        onClick = { onSelectTab(SettingsTab.CONTROL) },
+                        text = { Text("Control", style = MaterialTheme.typography.labelLarge) },
+                        modifier = Modifier.testTag("settings_tab_control")
+                    )
+                    Tab(
+                        selected = uiState.activeSettingsTab == SettingsTab.TOOLS,
+                        onClick = { onSelectTab(SettingsTab.TOOLS) },
+                        text = { Text("Tools", style = MaterialTheme.typography.labelLarge) },
+                        modifier = Modifier.testTag("settings_tab_tools")
+                    )
                 }
-                Tab(
-                    selected = uiState.activeSettingsTab == SettingsTab.PILOT_QUEUE,
-                    onClick = { onSelectTab(SettingsTab.PILOT_QUEUE) },
-                    text = {
-                        Text(
-                            text = if (activeBgCount > 0) "Pilot & Queue ($activeBgCount)" else "Pilot & Queue",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    },
-                    modifier = Modifier.testTag("settings_tab_pilot_queue")
-                )
-                val callsBadge = when {
-                    smartCallState.phase == SmartCallPhase.RINGING_COUNTDOWN -> " (${smartCallState.countdownSecondsLeft}s)"
-                    callSummaries.isNotEmpty() -> " (${callSummaries.size})"
-                    else -> ""
-                }
-                Tab(
-                    selected = uiState.activeSettingsTab == SettingsTab.CALLS_HABITS,
-                    onClick = { onSelectTab(SettingsTab.CALLS_HABITS) },
-                    text = {
-                        Text(
-                            text = "Calls & Habits$callsBadge",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    },
-                    modifier = Modifier.testTag("settings_tab_calls_habits")
-                )
-                Tab(
-                    selected = uiState.activeSettingsTab == SettingsTab.MEMORY,
-                    onClick = { onSelectTab(SettingsTab.MEMORY) },
-                    text = { Text("Memory (${memories.size})", style = MaterialTheme.typography.labelLarge) },
-                    modifier = Modifier.testTag("settings_tab_memory")
-                )
-                Tab(
-                    selected = uiState.activeSettingsTab == SettingsTab.WAKE_FOCUS,
-                    onClick = { onSelectTab(SettingsTab.WAKE_FOCUS) },
-                    text = { Text("Wake & Focus", style = MaterialTheme.typography.labelLarge) },
-                    modifier = Modifier.testTag("settings_tab_wake_focus")
-                )
-                Tab(
-                    selected = uiState.activeSettingsTab == SettingsTab.DEV,
-                    onClick = { onSelectTab(SettingsTab.DEV) },
-                    text = { Text("Dev Mode", style = MaterialTheme.typography.labelLarge) },
-                    modifier = Modifier.testTag("settings_tab_dev")
-                )
-                Tab(
-                    selected = uiState.activeSettingsTab == SettingsTab.ADB,
-                    onClick = { onSelectTab(SettingsTab.ADB) },
-                    text = { Text("Local ADB", style = MaterialTheme.typography.labelLarge) },
-                    modifier = Modifier.testTag("settings_tab_adb")
-                )
-                Tab(
-                    selected = uiState.activeSettingsTab == SettingsTab.CONTROL,
-                    onClick = { onSelectTab(SettingsTab.CONTROL) },
-                    text = { Text("Control", style = MaterialTheme.typography.labelLarge) },
-                    modifier = Modifier.testTag("settings_tab_control")
-                )
-                Tab(
-                    selected = uiState.activeSettingsTab == SettingsTab.TOOLS,
-                    onClick = { onSelectTab(SettingsTab.TOOLS) },
-                    text = { Text("Power Tools", style = MaterialTheme.typography.labelLarge) },
-                    modifier = Modifier.testTag("settings_tab_tools")
-                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -558,11 +610,19 @@ fun SettingsSheet(
 
                     SettingsTab.CONTROL -> ControlSettingsSection(
                         uiState = uiState,
+                        userSettings = userSettings,
+                        autonomyState = autonomyState,
                         accessibilityActive = accessibilityActive,
                         accessibilityLog = accessibilityLog,
                         notificationListenerActive = notificationListenerActive,
                         recentNotificationCount = recentNotificationCount,
                         isOverlayRunning = isOverlayRunning,
+                        onToggleFullAutonomy = onToggleFullAutonomy,
+                        onToggleAutoRunHabits = onToggleAutoRunHabits,
+                        onToggleAutoAdbSelfHeal = onToggleAutoAdbSelfHeal,
+                        onToggleAutoOverlayStart = onToggleAutoOverlayStart,
+                        onRunAutonomySelfHealNow = onRunAutonomySelfHealNow,
+                        onSelectTab = onSelectTab,
                         onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                         onTestAccessibilityAction = onTestAccessibilityAction,
                         onOpenNotificationSettings = onOpenNotificationSettings,
@@ -1071,14 +1131,23 @@ private fun LocalAdbSettingsSection(
     }
 }
 
+@SuppressLint("BatteryLife")
 @Composable
 private fun ControlSettingsSection(
     uiState: DashboardUiState,
+    userSettings: GokuUserSettings,
+    autonomyState: AutonomyReadinessState,
     accessibilityActive: Boolean,
     accessibilityLog: String,
     notificationListenerActive: Boolean,
     recentNotificationCount: Int,
     isOverlayRunning: Boolean,
+    onToggleFullAutonomy: (Boolean) -> Unit,
+    onToggleAutoRunHabits: (Boolean) -> Unit,
+    onToggleAutoAdbSelfHeal: (Boolean) -> Unit,
+    onToggleAutoOverlayStart: (Boolean) -> Unit,
+    onRunAutonomySelfHealNow: () -> Unit,
+    onSelectTab: (SettingsTab) -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onTestAccessibilityAction: (String) -> Unit,
     onOpenNotificationSettings: () -> Unit,
@@ -1089,6 +1158,167 @@ private fun ControlSettingsSection(
     onRequestActionPermissions: () -> Unit
 ) {
     val context = LocalContext.current
+
+    // 0. Autonomous Self-Independence Engine
+    SettingsCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = ArcCyan)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Autonomous Self-Independence", style = MaterialTheme.typography.titleSmall)
+            }
+            StatusPillMini(
+                label = autonomyState.modeLabel,
+                color = if (autonomyState.readinessPercent >= 80) EmeraldOnline else ArcCyan
+            )
+        }
+
+        Text(
+            text = autonomyState.summaryText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        LinearProgressIndicator(
+            progress = { (autonomyState.readinessPercent / 100f).coerceIn(0f, 1f) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp),
+            color = if (autonomyState.readinessPercent >= 80) EmeraldOnline else ArcCyan,
+            trackColor = ObsidianVoid
+        )
+
+        Button(
+            onClick = onRunAutonomySelfHealNow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("autonomy_run_self_check_button")
+        ) {
+            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Run Self-Check & Auto-Heal Now")
+        }
+
+        if (autonomyState.checks.isNotEmpty()) {
+            HorizontalDivider(color = HudOutline)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                autonomyState.checks.forEach { check ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (check.isReady) Icons.Filled.CheckCircle else Icons.Filled.WarningAmber,
+                                contentDescription = null,
+                                tint = if (check.isReady) EmeraldOnline else if (check.isOptional) MaterialTheme.colorScheme.onSurfaceVariant else GokuAmber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = check.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (check.isReady) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (check.isOptional && !check.isReady) {
+                                    Text(
+                                        text = "Optional capability boost",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!check.isReady && check.actionLabel.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    when (check.key) {
+                                        "accessibility" -> onOpenAccessibilitySettings()
+                                        "overlay" -> {
+                                            if (!uiState.hasOverlayPermission) {
+                                                val intent = Intent(
+                                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                    Uri.parse("package:${context.packageName}")
+                                                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                                context.startActivity(intent)
+                                            } else {
+                                                onToggleOverlay(true)
+                                            }
+                                        }
+                                        "mic" -> onRequestMicPermission()
+                                        "adb" -> onSelectTab(SettingsTab.ADB)
+                                        "battery" -> {
+                                            try {
+                                                val intent = Intent(
+                                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                                    Uri.parse("package:${context.packageName}")
+                                                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                                context.startActivity(intent)
+                                            } catch (_: Exception) {
+                                                val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                                context.startActivity(fallback)
+                                            }
+                                        }
+                                        "camera" -> onRequestCameraPermission()
+                                        "notifications" -> onOpenNotificationSettings()
+                                        "dream" -> onSelectTab(SettingsTab.SKILLS_BACKUP)
+                                    }
+                                },
+                                modifier = Modifier.testTag("autonomy_fix_${check.key}_button")
+                            ) {
+                                Text(check.actionLabel, style = MaterialTheme.typography.labelMedium)
+                            }
+                        } else if (check.isReady) {
+                            StatusPillMini(label = "READY", color = EmeraldOnline)
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = HudOutline)
+
+        AutonomyToggleRow(
+            title = "Full Autonomous Mode",
+            description = "Self-heals ADB, overlay orb, and background readiness automatically.",
+            checked = userSettings.fullAutonomyEnabled,
+            onCheckedChange = onToggleFullAutonomy,
+            testTag = "autonomy_full_switch"
+        )
+        AutonomyToggleRow(
+            title = "Auto-Run Mature Habits (5+)",
+            description = "Safely runs high-confidence routines automatically after 6h cooldown.",
+            checked = userSettings.autoRunHabitsEnabled,
+            onCheckedChange = onToggleAutoRunHabits,
+            testTag = "autonomy_auto_habits_switch"
+        )
+        AutonomyToggleRow(
+            title = "Auto-Heal Local ADB",
+            description = "Auto-bridges wireless debugging & TCP/IP 5555 when discovered.",
+            checked = userSettings.autoAdbSelfHealEnabled,
+            onCheckedChange = onToggleAutoAdbSelfHeal,
+            testTag = "autonomy_auto_adb_switch"
+        )
+        AutonomyToggleRow(
+            title = "Auto-Start Floating Orb",
+            description = "Keeps the floating assistant orb online after boot or unlock.",
+            checked = userSettings.autoOverlayStartEnabled,
+            onCheckedChange = onToggleAutoOverlayStart,
+            testTag = "autonomy_auto_overlay_switch"
+        )
+    }
 
     // 1. Floating System Overlay Orb
     SettingsCard {
@@ -1307,6 +1537,36 @@ private fun ControlSettingsSection(
                 Text("Grant Call / SMS / Contacts")
             }
         }
+    }
+}
+
+@Composable
+private fun AutonomyToggleRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
     }
 }
 

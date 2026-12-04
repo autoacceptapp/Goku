@@ -165,7 +165,9 @@ class BackgroundTaskQueue(
 
         if (scheduleWorkManager) {
             try {
+                // Delayed backup worker: only runs if app process dies before in-process coroutine completes
                 val workReq = OneTimeWorkRequestBuilder<GokuBackgroundWorker>()
+                    .setInitialDelay(45L, java.util.concurrent.TimeUnit.SECONDS)
                     .setInputData(
                         Data.Builder()
                             .putString(GokuBackgroundWorker.KEY_TASK_TYPE, type.name)
@@ -234,6 +236,11 @@ class BackgroundTaskQueue(
             )
 
             activeJobs.remove(item.id)
+            if (scheduleWorkManager) {
+                runCatching {
+                    WorkManager.getInstance(appContext).cancelAllWorkByTag(item.id)
+                }
+            }
             syncFloatingOrbBadge()
             if (completedItem != null) {
                 postCompletionNotification(completedItem)

@@ -43,7 +43,7 @@ data class GokuUserSettings(
     val smartCallOwnerName: String = SecurePrefs.DEFAULT_OWNER_NAME,
     val habitPredictorEnabled: Boolean = true,
     // Phase 7 settings
-    val dreamModeEnabled: Boolean = false,
+    val dreamModeEnabled: Boolean = true,
     val lastDreamSummary: String = "",
     val lastDreamTimestampMs: Long = 0L,
     val backupGistId: String = "",
@@ -55,7 +55,12 @@ data class GokuUserSettings(
     val otaSkillsFeedUrl: String = "",
     val autoOtaSkillSyncEnabled: Boolean = false,
     val lastOtaSyncSummary: String = "",
-    val lastOtaSyncTimestampMs: Long = 0L
+    val lastOtaSyncTimestampMs: Long = 0L,
+    // Phase 11 Self-Independent Autonomy Engine settings
+    val fullAutonomyEnabled: Boolean = true,
+    val autoRunHabitsEnabled: Boolean = true,
+    val autoAdbSelfHealEnabled: Boolean = true,
+    val autoOverlayStartEnabled: Boolean = true
 )
 
 /**
@@ -332,7 +337,7 @@ class SecurePrefs(context: Context) {
 
     // --- Phase 7 Preferences (Dream Mode & Encrypted Brain Backup) ---
 
-    fun isDreamModeEnabled(): Boolean = prefs.getBoolean(KEY_DREAM_MODE_ENABLED, false)
+    fun isDreamModeEnabled(): Boolean = prefs.getBoolean(KEY_DREAM_MODE_ENABLED, true)
 
     fun setDreamModeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DREAM_MODE_ENABLED, enabled).apply()
@@ -418,6 +423,40 @@ class SecurePrefs(context: Context) {
         refreshSnapshot()
     }
 
+    // --- Phase 11 Preferences (Full Self-Independent Autonomy Engine) ---
+
+    fun isFullAutonomyEnabled(): Boolean =
+        prefs.getBoolean(KEY_FULL_AUTONOMY_ENABLED, true)
+
+    fun setFullAutonomyEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_FULL_AUTONOMY_ENABLED, enabled).apply()
+        refreshSnapshot()
+    }
+
+    fun isAutoRunHabitsEnabled(): Boolean =
+        prefs.getBoolean(KEY_AUTO_RUN_HABITS_ENABLED, true)
+
+    fun setAutoRunHabitsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_RUN_HABITS_ENABLED, enabled).apply()
+        refreshSnapshot()
+    }
+
+    fun isAutoAdbSelfHealEnabled(): Boolean =
+        prefs.getBoolean(KEY_AUTO_ADB_SELF_HEAL_ENABLED, true)
+
+    fun setAutoAdbSelfHealEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_ADB_SELF_HEAL_ENABLED, enabled).apply()
+        refreshSnapshot()
+    }
+
+    fun isAutoOverlayStartEnabled(): Boolean =
+        prefs.getBoolean(KEY_AUTO_OVERLAY_START_ENABLED, true)
+
+    fun setAutoOverlayStartEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_OVERLAY_START_ENABLED, enabled).apply()
+        refreshSnapshot()
+    }
+
     private fun refreshSnapshot() {
         _settingsFlow.value = readSnapshot()
     }
@@ -465,7 +504,11 @@ class SecurePrefs(context: Context) {
             otaSkillsFeedUrl = getOtaSkillsFeedUrl(),
             autoOtaSkillSyncEnabled = isAutoOtaSkillSyncEnabled(),
             lastOtaSyncSummary = getLastOtaSyncSummary(),
-            lastOtaSyncTimestampMs = getLastOtaSyncTimestampMs()
+            lastOtaSyncTimestampMs = getLastOtaSyncTimestampMs(),
+            fullAutonomyEnabled = isFullAutonomyEnabled(),
+            autoRunHabitsEnabled = isAutoRunHabitsEnabled(),
+            autoAdbSelfHealEnabled = isAutoAdbSelfHealEnabled(),
+            autoOverlayStartEnabled = isAutoOverlayStartEnabled()
         )
     }
 
@@ -507,6 +550,10 @@ class SecurePrefs(context: Context) {
         private const val KEY_AUTO_OTA_SKILL_SYNC_ENABLED = "phase10_auto_ota_skill_sync_enabled"
         private const val KEY_LAST_OTA_SYNC_SUMMARY = "phase10_last_ota_sync_summary"
         private const val KEY_LAST_OTA_SYNC_TIMESTAMP = "phase10_last_ota_sync_timestamp"
+        private const val KEY_FULL_AUTONOMY_ENABLED = "phase11_full_autonomy_enabled"
+        private const val KEY_AUTO_RUN_HABITS_ENABLED = "phase11_auto_run_habits_enabled"
+        private const val KEY_AUTO_ADB_SELF_HEAL_ENABLED = "phase11_auto_adb_self_heal_enabled"
+        private const val KEY_AUTO_OVERLAY_START_ENABLED = "phase11_auto_overlay_start_enabled"
 
         const val DEFAULT_ACTIVE_PERSONA_ID = "preset_jarvis"
         const val DEFAULT_SMART_CALL_DELAY_SECONDS = 30

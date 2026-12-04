@@ -108,7 +108,7 @@ class OtaSkillSyncEngine(
         _isSyncing.value = true
         try {
             val rawJson = appContext.contentResolver.openInputStream(uri)?.use { input ->
-                readUtf8WithCap(input.readBytes())
+                readStreamUtf8WithCap(input)
             } ?: return@withContext Result.failure(IllegalStateException("Selected JSON file open nahi ho payi."))
 
             val report = importFromJsonString(rawJson, sourceLabel = "Local JSON File")
@@ -240,11 +240,20 @@ class OtaSkillSyncEngine(
         }
     }
 
-    private fun readUtf8WithCap(bytes: ByteArray): String {
-        if (bytes.size > MAX_PAYLOAD_BYTES) {
-            throw IllegalStateException("JSON skill file 1 MB size limit se badi hai.")
+    private fun readStreamUtf8WithCap(stream: java.io.InputStream): String {
+        val buffer = ByteArray(8192)
+        val out = ByteArrayOutputStream()
+        var total = 0
+        while (true) {
+            val read = stream.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > MAX_PAYLOAD_BYTES) {
+                throw IllegalStateException("JSON skill file 1 MB size limit se badi hai.")
+            }
+            out.write(buffer, 0, read)
         }
-        return bytes.toString(Charsets.UTF_8)
+        return out.toByteArray().toString(Charsets.UTF_8)
     }
 
     companion object {
@@ -270,11 +279,12 @@ class OtaSkillSyncEngine(
                 return true
             }
             return runCatching {
-                val addr = InetAddress.getByName(host)
-                addr.isAnyLocalAddress ||
-                    addr.isLoopbackAddress ||
-                    addr.isLinkLocalAddress ||
-                    addr.isSiteLocalAddress
+                InetAddress.getAllByName(host).any { addr ->
+                    addr.isAnyLocalAddress ||
+                        addr.isLoopbackAddress ||
+                        addr.isLinkLocalAddress ||
+                        addr.isSiteLocalAddress
+                }
             }.getOrDefault(false)
         }
 

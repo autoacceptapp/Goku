@@ -64,6 +64,7 @@ import com.arif.goku.brain.OfflineLlmEngine
 import com.arif.goku.data.SecurePrefs
 import com.arif.goku.data.db.GokuDatabase
 import com.arif.goku.data.db.MemoryManager
+import com.arif.goku.data.db.PersonaManager
 import com.arif.goku.dev.GokuDevManager
 import com.arif.goku.safety.SafetyGuard
 import com.arif.goku.system.FocusShieldManager
@@ -93,8 +94,8 @@ private data class LockWakeUiState(
     val isNightQuiet: Boolean = false,
     val isThinking: Boolean = false,
     val userHeardText: String = "",
-    val gokuReplyText: String = "Boliye, main sun raha hoon…",
-    val statusNote: String = "LOCK SCREEN VOICE READY",
+    val gokuReplyText: String = "Listening for your command…",
+    val statusNote: String = "LOCK SCREEN READY",
     val requiresUnlock: Boolean = false
 )
 
@@ -116,6 +117,7 @@ class LockScreenWakeActivity : ComponentActivity() {
     private lateinit var powerTools: SystemPowerTools
     private lateinit var focusShieldManager: FocusShieldManager
     private lateinit var memoryManager: MemoryManager
+    private lateinit var personaManager: PersonaManager
     private lateinit var offlineLlmEngine: OfflineLlmEngine
     private lateinit var devManager: GokuDevManager
     private lateinit var actionExecutor: ActionExecutor
@@ -139,7 +141,7 @@ class LockScreenWakeActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
 
-        WakeWordBridge.setCapturePaused(true)
+        WakeWordBridge.setCapturePaused(true, owner = LOCK_WAKE_PAUSE_OWNER)
 
         securePrefs = SecurePrefs(applicationContext)
         safetyGuard = SafetyGuard()
@@ -150,6 +152,7 @@ class LockScreenWakeActivity : ComponentActivity() {
         focusShieldManager = FocusShieldManager(applicationContext, securePrefs, adbManager)
         val db = GokuDatabase.getInstance(applicationContext)
         memoryManager = MemoryManager(db.memoryDao(), db.chatHistoryDao())
+        personaManager = PersonaManager(db.personaDao(), securePrefs)
         offlineLlmEngine = OfflineLlmEngine(applicationContext)
         devManager = GokuDevManager(applicationContext, securePrefs, adbManager)
         actionExecutor = ActionExecutor(
@@ -162,7 +165,7 @@ class LockScreenWakeActivity : ComponentActivity() {
             devManager = devManager
         )
         geminiClient = GeminiChatClient(applicationContext, securePrefs)
-        brainRouter = BrainRouter(geminiClient, offlineLlmEngine, memoryManager)
+        brainRouter = BrainRouter(geminiClient, offlineLlmEngine, memoryManager, personaManager)
 
         smartContextManager.refresh()
         val smartCtx = smartContextManager.state.value
@@ -174,7 +177,7 @@ class LockScreenWakeActivity : ComponentActivity() {
             statusNote = if (smartCtx.isNightQuietMode) {
                 "NIGHT / DND QUIET MODE"
             } else {
-                "HEY GOKU • LOCK SCREEN ACTIVE"
+                "VOICE COPILOT • LOCK SCREEN"
             }
         )
 
@@ -224,6 +227,15 @@ class LockScreenWakeActivity : ComponentActivity() {
 
         // Start listening immediately when woken over lock screen
         lifecycleScope.launch {
+            runCatching {
+                val activePersona = personaManager.getActivePersonaSafe()
+                val effectiveRate = (smartCtx.recommendedSpeechRate * activePersona.voiceSpeed).coerceIn(0.6f, 1.5f)
+                voiceManager.setAudioProfile(
+                    volume = smartCtx.recommendedTtsVolume,
+                    speechRate = effectiveRate,
+                    voicePitch = activePersona.voicePitch
+                )
+            }
             adbManager.probeLocalTcpip5555()
         }
         voiceManager.startListening(isContinuousWindow = false)
@@ -270,18 +282,30 @@ class LockScreenWakeActivity : ComponentActivity() {
 
         activeTaskJob?.cancel()
         activeTaskJob = lifecycleScope.launch {
-            val activeTier = brainRouter.resolveActiveTier()
-            val snapshot = if (activeTier == ActiveBrainTier.ONLINE_GEMINI) {
-                contextBrain.buildSnapshot(adbManager)
-            } else {
-                null
+            val result = try {
+                runCatching {
+                    val activePersona = personaManager.getActivePersonaSafe()
+                    val effectiveRate = (smartCtx.recommendedSpeechRate * activePersona.voiceSpeed).coerceIn(0.6f, 1.5f)
+                    voiceManager.setAudioProfile(
+                        volume = smartCtx.recommendedTtsVolume,
+                        speechRate = effectiveRate,
+                        voicePitch = activePersona.voicePitch
+                    )
+                }
+                val activeTier = brainRouter.resolveActiveTier()
+                val snapshot = if (activeTier == ActiveBrainTier.ONLINE_GEMINI) {
+                    contextBrain.buildSnapshot(adbManager)
+                } else {
+                    null
+                }
+                brainRouter.route(
+                    userInput = spoken,
+                    liveContext = snapshot,
+                    smartContextDirective = smartCtx.toGeminiStyleDirective()
+                )
+            } finally {
+                uiState.update { it.copy(isThinking = false) }
             }
-            val result = brainRouter.route(
-                userInput = spoken,
-                liveContext = snapshot,
-                smartContextDirective = smartCtx.toGeminiStyleDirective()
-            )
-            uiState.update { it.copy(isThinking = false) }
 
             when (result) {
                 is BrainRouteResult.MemoryHandled -> {
@@ -362,10 +386,13 @@ class LockScreenWakeActivity : ComponentActivity() {
         activeTaskJob?.cancel()
         activeTaskJob = lifecycleScope.launch {
             uiState.update { it.copy(isThinking = true) }
-            val execResult = actionExecutor.execute(action)
+            val execResult = try {
+                actionExecutor.execute(action)
+            } finally {
+                uiState.update { it.copy(isThinking = false) }
+            }
             uiState.update {
                 it.copy(
-                    isThinking = false,
                     gokuReplyText = execResult.spokenReplyHindi,
                     statusNote = execResult.engineUsed.badge
                 )
@@ -398,11 +425,12 @@ class LockScreenWakeActivity : ComponentActivity() {
             offlineLlmEngine.closeEngine()
         }
         voiceManager.destroy()
-        WakeWordBridge.setCapturePaused(false)
+        WakeWordBridge.setCapturePaused(false, owner = LOCK_WAKE_PAUSE_OWNER)
         super.onDestroy()
     }
 
     companion object {
+        private const val LOCK_WAKE_PAUSE_OWNER = "lock_screen_wake_activity"
         private val ACTIONS_REQUIRING_UNLOCK = setOf(
             GokuActionType.OPEN_APP,
             GokuActionType.CLICK_TEXT,
@@ -563,7 +591,7 @@ private fun LockScreenWakeContent(
             }
         }
 
-        // Bottom Emergency GOKU STOP Kill Switch
+        // Bottom Emergency STOP Kill Switch
         Button(
             onClick = onEmergencyStop,
             colors = ButtonDefaults.buttonColors(
@@ -579,11 +607,11 @@ private fun LockScreenWakeContent(
         ) {
             Icon(
                 imageVector = Icons.Filled.StopCircle,
-                contentDescription = "Goku Stop",
+                contentDescription = "Emergency stop",
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text("GOKU STOP", style = MaterialTheme.typography.labelLarge)
+            Text("Stop", style = MaterialTheme.typography.labelLarge)
         }
     }
 }

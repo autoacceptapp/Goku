@@ -228,14 +228,20 @@ class GokuOverlayService : Service() {
         }
 
         val notification = buildForegroundNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (_: Throwable) {
+            OverlayBridge.setRunning(false)
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         attachOverlayViewIfNeeded()
@@ -978,16 +984,22 @@ class GokuOverlayService : Service() {
 
         fun start(context: Context): Boolean {
             if (!Settings.canDrawOverlays(context)) return false
-            val intent = Intent(context, GokuOverlayService::class.java)
-            ContextCompat.startForegroundService(context, intent)
-            return true
+            return try {
+                val intent = Intent(context, GokuOverlayService::class.java)
+                ContextCompat.startForegroundService(context, intent)
+                true
+            } catch (_: Throwable) {
+                OverlayBridge.setRunning(false)
+                false
+            }
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, GokuOverlayService::class.java).apply {
-                action = ACTION_STOP_OVERLAY
+            try {
+                context.stopService(Intent(context, GokuOverlayService::class.java))
+            } catch (_: Throwable) {
             }
-            context.startService(intent)
+            OverlayBridge.setRunning(false)
         }
     }
 }

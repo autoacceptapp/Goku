@@ -321,13 +321,22 @@ class ActionExecutor(
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return if (launchIntent != null) {
-            withContext(Dispatchers.Main) { appContext.startActivity(launchIntent) }
-            ActionExecutionResult(
-                success = true,
-                engineUsed = ExecutionEngine.ANDROID_INTENT,
-                spokenReplyHindi = "Theek hai, $appQuery khol diya hai.",
-                logDetail = "Launched $pkg via Intent fallback"
-            )
+            try {
+                withContext(Dispatchers.Main) { appContext.startActivity(launchIntent) }
+                ActionExecutionResult(
+                    success = true,
+                    engineUsed = ExecutionEngine.ANDROID_INTENT,
+                    spokenReplyHindi = "Theek hai, $appQuery khol diya hai.",
+                    logDetail = "Launched $pkg via Intent fallback"
+                )
+            } catch (e: Exception) {
+                ActionExecutionResult(
+                    success = false,
+                    engineUsed = ExecutionEngine.NONE,
+                    spokenReplyHindi = "$appQuery launch nahi ho paya.",
+                    logDetail = e.message ?: "startActivity failed for $pkg"
+                )
+            }
         } else {
             ActionExecutionResult(
                 success = false,
@@ -564,13 +573,22 @@ class ActionExecutor(
                 putExtra("sms_body", body)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            withContext(Dispatchers.Main) { appContext.startActivity(smsIntent) }
-            return ActionExecutionResult(
-                success = true,
-                engineUsed = ExecutionEngine.ANDROID_INTENT,
-                spokenReplyHindi = "SMS permission off hai, isliye Messages app mein draft khol diya hai.",
-                logDetail = "Opened SMS draft for $phoneNumber"
-            )
+            return try {
+                withContext(Dispatchers.Main) { appContext.startActivity(smsIntent) }
+                ActionExecutionResult(
+                    success = true,
+                    engineUsed = ExecutionEngine.ANDROID_INTENT,
+                    spokenReplyHindi = "SMS permission off hai, isliye Messages app mein draft khol diya hai.",
+                    logDetail = "Opened SMS draft for $phoneNumber"
+                )
+            } catch (e: Exception) {
+                ActionExecutionResult(
+                    success = false,
+                    engineUsed = ExecutionEngine.NONE,
+                    spokenReplyHindi = "SMS compose app nahi khul paya.",
+                    logDetail = e.message ?: "SMS compose activity not found"
+                )
+            }
         }
 
         return try {
@@ -579,7 +597,12 @@ class ActionExecutor(
                 appContext.getSystemService(SmsManager::class.java)
             } else {
                 SmsManager.getDefault()
-            }
+            } ?: return ActionExecutionResult(
+                success = false,
+                engineUsed = ExecutionEngine.NONE,
+                spokenReplyHindi = "Is device par SMS service available nahi hai.",
+                logDetail = "SmsManager service unavailable"
+            )
             val parts = smsManager.divideMessage(body)
             if (parts.size > 1) {
                 smsManager.sendMultipartTextMessage(phoneNumber, null, parts, null, null)
@@ -617,6 +640,14 @@ class ActionExecutor(
 
         val (displayName, phoneNumber) = resolved
         val waDigits = phoneNumber.filter(Char::isDigit)
+        if (waDigits.length < 7) {
+            return ActionExecutionResult(
+                success = false,
+                engineUsed = ExecutionEngine.NONE,
+                spokenReplyHindi = "Valid WhatsApp phone number nahi mila. Poora number boliye ya copy karein.",
+                logDetail = "Invalid WhatsApp digits: $waDigits"
+            )
+        }
         val encodedText = URLEncoder.encode(messageBody.ifBlank { "Hi" }, "UTF-8")
         val uri = Uri.parse("https://wa.me/$waDigits?text=$encodedText")
 

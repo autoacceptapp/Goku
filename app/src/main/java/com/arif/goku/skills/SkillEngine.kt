@@ -132,6 +132,7 @@ class SkillEngine(
 
         val startMs = System.currentTimeMillis()
         var virtualFallbackReason = ""
+        try {
 
         if (runInVirtualDisplay) {
             val controller = virtualDisplayController
@@ -328,6 +329,9 @@ class SkillEngine(
             failureReason = failureDetail,
             virtualDisplayFallbackReason = virtualFallbackReason
         )
+        } finally {
+            _state.update { it.copy(isRunning = false, isHealing = false) }
+        }
     }
 
     private suspend fun executeOnVirtualDisplaySession(
@@ -441,10 +445,10 @@ class SkillEngine(
                 if (uriStr.startsWith("https://", ignoreCase = true) ||
                     uriStr.startsWith("http://", ignoreCase = true)
                 ) {
-                    val safeUri = uriStr.replace("'", "")
+                    val safeUri = uriStr.replace(Regex("[\\r\\n'\"`\$\\\\]"), "")
                     val res = controller.runShell(
                         session,
-                        "am start --display ${session.displayId} -a android.intent.action.VIEW -d $safeUri"
+                        "am start --display ${session.displayId} -a android.intent.action.VIEW -d '$safeUri'"
                     )
                     res.isSuccess to (res.getOrNull()?.take(120) ?: res.exceptionOrNull()?.message ?: "Virtual URI start failed")
                 } else {
@@ -491,6 +495,7 @@ class SkillEngine(
                 statusHindi = "Naya Skill synthesize kar raha hoon (BrainRouter)…"
             )
         }
+        try {
 
         val prompt = """
             Create a reusable Android automation Skill for GokuAgent for this user request:
@@ -570,6 +575,9 @@ class SkillEngine(
 
         val runReport = runSkill(persisted, allowSelfHeal = true)
         Result.success(runReport.copy(newlyLearned = true))
+        } finally {
+            _state.update { it.copy(isRunning = false, isHealing = false) }
+        }
     }
 
     suspend fun saveOrUpdateManualSkill(skill: SkillEntity): SkillEntity = withContext(Dispatchers.IO) {
@@ -668,7 +676,7 @@ class SkillEngine(
         }
     }
 
-    private fun executeIntentUri(uriStr: String): Pair<Boolean, String> {
+    private suspend fun executeIntentUri(uriStr: String): Pair<Boolean, String> {
         return try {
             val intent = if (uriStr.startsWith("android.settings.") || uriStr.startsWith("android.intent.action.")) {
                 Intent(uriStr)
@@ -678,7 +686,9 @@ class SkillEngine(
                 Intent(Intent.ACTION_VIEW, Uri.parse(uriStr))
             }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            appContext.startActivity(intent)
+            withContext(Dispatchers.Main) {
+                appContext.startActivity(intent)
+            }
             true to "Launched intent: $uriStr"
         } catch (e: Exception) {
             false to "Intent launch failed ($uriStr): ${e.message}"
@@ -868,15 +878,15 @@ class SkillEngine(
                     val lower = log.lowercase(Locale.US)
                     when {
                         lower.contains("click_text") -> {
-                            val target = log.substringAfter("'", "").substringBefore("'", "").trim()
+                            val target = extractPilotLogArg(log, "click_text")
                             if (target.isNotBlank()) add(SkillStep(SkillStepType.CLICK_TEXT, target = target))
                         }
                         lower.contains("type_text") -> {
-                            val value = log.substringAfter("'", "").substringBefore("'", "").trim()
+                            val value = extractPilotLogArg(log, "type_text")
                             if (value.isNotBlank()) add(SkillStep(SkillStepType.TYPE_TEXT, value = value))
                         }
                         lower.contains("open_app") -> {
-                            val target = log.substringAfter("'", "").substringBefore("'", "").trim()
+                            val target = extractPilotLogArg(log, "open_app")
                             if (target.isNotBlank()) add(SkillStep(SkillStepType.OPEN_APP, target = target))
                         }
                         lower.contains("tap_xy") -> {
@@ -898,6 +908,15 @@ class SkillEngine(
                     }
                 }
             }
+        }
+
+        private fun extractPilotLogArg(log: String, actionToken: String): String {
+            val quoted = log.substringAfter("'", "").substringBefore("'", "").trim()
+            if (quoted.isNotBlank()) return quoted
+            val idx = log.indexOf(actionToken, ignoreCase = true)
+            if (idx < 0) return ""
+            val afterAction = log.substring(idx + actionToken.length).trim()
+            return afterAction.substringBefore("->").trim().trim('"', '\'', ':', ' ')
         }
 
         fun mergeTriggerPhrases(existing: String, incoming: String): String {

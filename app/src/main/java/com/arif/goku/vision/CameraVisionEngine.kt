@@ -14,6 +14,7 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -96,6 +97,9 @@ class CameraVisionEngine(context: Context) {
             val providerFuture = ProcessCameraProvider.getInstance(appContext)
             providerFuture.addListener(
                 {
+                    if (lifecycleOwner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+                        return@addListener
+                    }
                     try {
                         val provider = providerFuture.get()
                         activeProvider = provider
@@ -166,6 +170,9 @@ class CameraVisionEngine(context: Context) {
     ): Result<ByteArray> {
         if (!hasCameraPermission()) {
             return Result.failure(SecurityException("Camera permission required."))
+        }
+        if (captureExecutor.isShutdown) {
+            return Result.failure(IllegalStateException("Camera engine shut down."))
         }
         val imageCapture = activeImageCapture ?: return Result.failure(
             IllegalStateException("Camera preview abhi ready nahi hai. Thodi der baad Capture dabayein.")

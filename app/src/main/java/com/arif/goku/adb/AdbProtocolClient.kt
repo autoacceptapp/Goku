@@ -41,15 +41,14 @@ class AdbProtocolClient(private val crypto: AdbCrypto) {
                 connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
                 soTimeout = timeoutMs
             }
+            socket = raw
 
-            socket = if (useTls) {
+            if (useTls) {
                 val ctx = crypto.createTls13SslContext()
-                (ctx.socketFactory.createSocket(raw, host, port, true) as SSLSocket).apply {
+                socket = (ctx.socketFactory.createSocket(raw, host, port, true) as SSLSocket).apply {
                     enabledProtocols = arrayOf("TLSv1.3")
                     startHandshake()
                 }
-            } else {
-                raw
             }
 
             val input = DataInputStream(socket.getInputStream())
