@@ -355,5 +355,83 @@ class SafetyGuard {
             Regex("\\b(sms|message)\\s+(bhej|bhejo|karo|send)\\b"),
             Regex("मैसेज\\s*(भेजो|करो)")
         )
+
+        private val UNSAFE_OTA_SHELL_PATTERNS: List<Pair<Regex, String>> = listOf(
+            Regex("(^|\\s|/|;)rm(\\s|$|-)") to "destructive file deletion command 'rm'",
+            Regex("\\bpm\\s+uninstall\\b") to "destructive package removal 'pm uninstall'",
+            Regex("\\bpm\\s+clear\\b") to "destructive app data wipe 'pm clear'",
+            Regex("\\bpm\\s+disable(?:-user)?\\b") to "system/app disable command 'pm disable'",
+            Regex("\\breboot\\b") to "device reboot command",
+            Regex("\\b(shutdown|poweroff)\\b") to "device poweroff command",
+            Regex("\\b(format|mkfs|factory_reset|wipe)\\b") to "storage format/wipe command",
+            Regex("(^|\\s)dd(\\s+|$)") to "raw block device write 'dd'",
+            Regex("(^|\\s|/)su(\\s+|$)|\\bsudo\\b") to "root privilege escalation 'su'",
+            Regex("\\bchmod\\s+777\\b") to "world-writable permission 'chmod 777'",
+            Regex("\\bsetenforce\\s+0\\b") to "SELinux disable command",
+            Regex("(&&|\\|\\||;|\\||`|\\$\\(|>{1,2})") to "chained or subshell command operators",
+            Regex("\\b(curl|wget|nc)\\b") to "remote binary download command"
+        )
+
+        private val BLOCKED_INTENT_URI_SCHEMES = listOf(
+            "javascript:",
+            "file:",
+            "data:",
+            "vbscript:"
+        )
+
+        /**
+         * Validates a single remote/imported [SkillStep] before persisting to Room.
+         * Returns `null` when safe, or a plain-language violation reason if blocked.
+         */
+        fun validateRemoteSkillStep(step: com.arif.goku.data.db.SkillStep): String? {
+            return when (step.type) {
+                com.arif.goku.data.db.SkillStepType.ADB_SHELL -> {
+                    val cmd = listOf(step.value, step.target)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .joinToString(" ")
+                    if (cmd.isEmpty()) {
+                        return "empty ADB shell step"
+                    }
+                    val lower = cmd.lowercase()
+                    for ((pattern, reason) in UNSAFE_OTA_SHELL_PATTERNS) {
+                        if (pattern.containsMatchIn(lower)) {
+                            return "blocked $reason"
+                        }
+                    }
+                    null
+                }
+
+                com.arif.goku.data.db.SkillStepType.INTENT_URI -> {
+                    val uri = step.value.ifBlank { step.target }.trim()
+                    if (uri.isEmpty()) {
+                        return "empty Intent URI step"
+                    }
+                    val lower = uri.lowercase()
+                    val badScheme = BLOCKED_INTENT_URI_SCHEMES.firstOrNull { lower.startsWith(it) }
+                    if (badScheme != null) {
+                        return "blocked unsafe URI scheme '$badScheme'"
+                    }
+                    null
+                }
+
+                else -> null
+            }
+        }
+
+        /**
+         * Validates every step in an OTA/imported skill.
+         * Returns `null` if all steps pass, or the first violation reason found.
+         */
+        fun validateRemoteSkill(steps: List<com.arif.goku.data.db.SkillStep>): String? {
+            if (steps.isEmpty()) return "skill has no valid steps"
+            for ((index, step) in steps.withIndex()) {
+                val violation = validateRemoteSkillStep(step)
+                if (violation != null) {
+                    return "Step ${index + 1} (${step.type.name}): $violation"
+                }
+            }
+            return null
+        }
     }
 }

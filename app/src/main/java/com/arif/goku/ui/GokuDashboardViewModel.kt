@@ -12,16 +12,21 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.arif.goku.accessibility.GokuAccessibilityService
+import com.arif.goku.action.ActionExecutionResult
 import com.arif.goku.action.ActionExecutor
+import com.arif.goku.action.ExecutionEngine
 import com.arif.goku.action.GokuAction
 import com.arif.goku.action.GokuActionType
 import com.arif.goku.adb.LocalAdbManager
 import com.arif.goku.adb.LocalAdbStatus
+import com.arif.goku.adb.VirtualDisplayController
 import com.arif.goku.backup.BrainBackupManager
 import com.arif.goku.brain.ActiveBrainTier
 import com.arif.goku.brain.BrainConnectionStatus
 import com.arif.goku.brain.BrainRouteResult
 import com.arif.goku.brain.BrainRouter
+import com.arif.goku.builder.MiniAppBuildResult
+import com.arif.goku.builder.MiniAppBuilderEngine
 import com.arif.goku.brain.ContextBrain
 import com.arif.goku.brain.GeminiChatClient
 import com.arif.goku.brain.OfflineLlmEngine
@@ -64,6 +69,8 @@ import com.arif.goku.safety.SafetyState
 import com.arif.goku.safety.ScreenCoPilot
 import com.arif.goku.safety.ScreenMistakeBlocker
 import com.arif.goku.safety.VoiceConfirmationDecision
+import com.arif.goku.skills.OtaSkillSyncEngine
+import com.arif.goku.skills.OtaSkillSyncReport
 import com.arif.goku.skills.SkillEngine
 import com.arif.goku.skills.SkillEngineUiState
 import com.arif.goku.skills.TeachByExampleRecorder
@@ -87,11 +94,14 @@ import com.arif.goku.voice.VoiceUiStatus
 import com.arif.goku.voice.WakeWordBridge
 import com.arif.goku.voice.WakeWordEvent
 import com.arif.goku.voice.WakeWordService
+import com.arif.goku.vision.CameraLookRequest
+import com.arif.goku.vision.CameraVisionEngine
 import com.arif.goku.worker.BackgroundTaskItem
 import com.arif.goku.worker.BackgroundTaskQueue
 import com.arif.goku.worker.BackgroundTaskStatus
 import com.arif.goku.worker.BackgroundTaskType
 import com.arif.goku.worker.DreamModeScheduler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -104,6 +114,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -165,7 +177,17 @@ data class DashboardUiState(
     val isScanningDoctor: Boolean = false,
     val freezableApps: List<FreezableAppInfo> = emptyList(),
     val isLoadingApps: Boolean = false,
-    val transientBanner: String? = null
+    val transientBanner: String? = null,
+    val hasCameraPermission: Boolean = false,
+    val pendingCameraRequestId: Int = 0,
+    val cameraVisionOpen: Boolean = false,
+    val cameraUseFront: Boolean = false,
+    val cameraQuery: String = "",
+    val cameraAutoCapture: Boolean = false,
+    val isAnalyzingCamera: Boolean = false,
+    val lastCameraObservation: String? = null,
+    val previewMiniApp: MiniAppBuildResult? = null,
+    val recentMiniApps: List<File> = emptyList()
 )
 
 class GokuDashboardViewModel(application: Application) : AndroidViewModel(application) {
@@ -192,6 +214,8 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     val smartContextManager = SmartContextManager(appContext, securePrefs)
     val focusShieldManager = FocusShieldManager(appContext, securePrefs, localAdbManager)
     val kwsModelManager = KwsModelManager(appContext)
+    val cameraVisionEngine = CameraVisionEngine(appContext)
+    val miniAppBuilderEngine = MiniAppBuilderEngine(appContext, brainRouter)
     val actionExecutor = ActionExecutor(
         context = appContext,
         adbManager = localAdbManager,
@@ -199,7 +223,44 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         powerTools = powerTools,
         focusShieldManager = focusShieldManager,
         memoryManager = memoryManager,
-        devManager = devManager
+        devManager = devManager,
+        onCameraLook = { isFront, query ->
+            withContext(Dispatchers.Main) {
+                openCameraVision(useFront = isFront, query = query, autoCapture = true)
+            }
+            val persona = personaManager.getActivePersonaSafe()
+            val msg = if (cameraVisionEngine.hasCameraPermission()) {
+                if (isFront) {
+                    "${persona.userCallName}, front camera vision khol diya hai — frame capture karke dekh raha hoon."
+                } else {
+                    "${persona.userCallName}, back camera vision khol diya hai — frame capture karke dekh raha hoon."
+                }
+            } else {
+                "${persona.userCallName}, live vision ke liye Camera permission chahiye — prompt dikha raha hoon."
+            }
+            ActionExecutionResult(
+                success = true,
+                engineUsed = ExecutionEngine.ANDROID_INTENT,
+                spokenReplyHindi = msg,
+                logDetail = "Camera Vision triggered (front=$isFront, query='$query')"
+            )
+        },
+        onHighlightScreen = { query ->
+            runHighlightScreenInternal(query)
+        },
+        onBuildMiniApp = { prompt ->
+            withContext(Dispatchers.Main) {
+                enqueueBackgroundTask(BackgroundTaskType.BUILD_MINI_APP, prompt, speakConfirmation = false)
+            }
+            val persona = personaManager.getActivePersonaSafe()
+            val title = MiniAppBuilderEngine.inferTitle(prompt)
+            ActionExecutionResult(
+                success = true,
+                engineUsed = ExecutionEngine.ANDROID_INTENT,
+                spokenReplyHindi = "${persona.userCallName}, '$title' mini-app background mein banana shuru kar diya hai. Ready hote hi khol dunga!",
+                logDetail = "Queued BUILD_MINI_APP: $prompt"
+            )
+        }
     )
     val universalPilot = UniversalAppPilot.create(
         context = appContext,
@@ -214,7 +275,9 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         context = appContext,
         brainRouter = brainRouter,
         devManager = devManager,
-        scope = viewModelScope
+        scope = viewModelScope,
+        miniAppBuilder = miniAppBuilderEngine,
+        personaManager = personaManager
     )
 
     val settingsFlow: StateFlow<GokuUserSettings> = securePrefs.settingsFlow
@@ -308,6 +371,17 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         securePrefs = securePrefs
     )
 
+    val virtualDisplayController = VirtualDisplayController(
+        context = appContext,
+        adbManager = localAdbManager
+    )
+
+    val logcatDoctor = LogcatDoctor(
+        context = appContext,
+        adbManager = localAdbManager,
+        brainRouter = brainRouter
+    )
+
     val skillEngine = SkillEngine(
         context = appContext,
         skillDao = gokuDatabase.skillDao(),
@@ -317,18 +391,20 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         universalPilot = universalPilot,
         onSpeakStep = { spoken ->
             voiceManager.speakHindi(spoken, reopenMicAfterSpeaking = false)
-        }
+        },
+        virtualDisplayController = virtualDisplayController,
+        logcatDoctor = logcatDoctor
+    )
+
+    val otaSkillSyncEngine = OtaSkillSyncEngine(
+        context = appContext,
+        skillDao = gokuDatabase.skillDao(),
+        securePrefs = securePrefs
     )
 
     val teachRecorder = TeachByExampleRecorder(
         selfPackageName = appContext.packageName,
         skillDao = gokuDatabase.skillDao(),
-        brainRouter = brainRouter
-    )
-
-    val logcatDoctor = LogcatDoctor(
-        context = appContext,
-        adbManager = localAdbManager,
         brainRouter = brainRouter
     )
 
@@ -357,6 +433,8 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     val teachState: StateFlow<TeachSessionState> = teachRecorder.state
     val logcatReport: StateFlow<LogcatDiagnosisReport?> = logcatDoctor.latestReport
     val isDiagnosingLogcat: StateFlow<Boolean> = logcatDoctor.isDiagnosing
+    val isOtaSyncing: StateFlow<Boolean> = otaSkillSyncEngine.isSyncing
+    val lastOtaReport: StateFlow<OtaSkillSyncReport?> = otaSkillSyncEngine.lastReport
     private val _isBackupBusy = MutableStateFlow(false)
     val isBackupBusy: StateFlow<Boolean> = _isBackupBusy.asStateFlow()
 
@@ -366,6 +444,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
     private var lastOrbTapMs: Long = 0L
     private var lastSpokenHabitId: String? = null
     private var pendingBackupPassphrase: String = ""
+    private var pendingCameraRequest: CameraLookRequest? = null
 
     init {
         localAdbManager.startMdnsDiscovery()
@@ -487,21 +566,50 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
             }
         }
 
-        // 3. Background Task Queue completions -> Chat summary + Hindi voice readout
+        // 3. Background Task Queue completions -> Chat summary + Hindi voice readout + Mini-App launch
         viewModelScope.launch {
             backgroundQueue.completions.collect { task ->
                 val isFailed = task.status == BackgroundTaskStatus.FAILED
+                val persona = activePersona.value
                 appendMessage(
                     sender = ChatSender.GOKU,
                     text = "[Background ${task.type.label}] ${task.summaryHindi}",
                     isAlert = isFailed
                 )
                 showBanner("Background ${task.type.label} complete!")
-                if (voiceStatus.value.engineState == VoiceEngineState.IDLE && !pilotState.value.isRunning) {
+
+                if (!isFailed && task.type == BackgroundTaskType.BUILD_MINI_APP && !task.artifactPath.isNullOrBlank()) {
+                    val artifactFile = File(task.artifactPath)
+                    refreshRecentMiniApps()
+                    val openedExternally = miniAppBuilderEngine.tryOpenInExternalBrowser(artifactFile)
+                    if (!openedExternally) {
+                        val html = withContext(Dispatchers.IO) {
+                            runCatching { artifactFile.readText(Charsets.UTF_8) }.getOrDefault("")
+                        }
+                        if (html.isNotBlank()) {
+                            _uiState.update {
+                                it.copy(
+                                    previewMiniApp = MiniAppBuildResult(
+                                        title = MiniAppBuilderEngine.inferTitle(task.query),
+                                        file = artifactFile,
+                                        fileUriString = miniAppBuilderEngine.getFileProviderUri(artifactFile)?.toString(),
+                                        htmlContent = html,
+                                        generatedByAi = task.summaryHindi.contains("AI HTML5")
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    if (voiceStatus.value.engineState == VoiceEngineState.IDLE && !pilotState.value.isRunning) {
+                        val title = MiniAppBuilderEngine.inferTitle(task.query)
+                        val spoken = "${persona.userCallName}, aapka mini-app '$title' ready hai aur screen par open kar diya gaya hai!"
+                        voiceManager.speakHindi(spoken, reopenMicAfterSpeaking = false)
+                    }
+                } else if (voiceStatus.value.engineState == VoiceEngineState.IDLE && !pilotState.value.isRunning) {
                     val spoken = if (isFailed) {
-                        "Background ${task.type.label} fail ho gaya: ${task.summaryHindi}"
+                        "${persona.userCallName}, background ${task.type.label} fail ho gaya: ${task.summaryHindi}"
                     } else {
-                        "Background kaam poora ho gaya. ${task.summaryHindi.take(240)}"
+                        "${persona.userCallName}, background kaam poora ho gaya. ${task.summaryHindi.take(240)}"
                     }
                     voiceManager.speakHindi(spoken, reopenMicAfterSpeaking = false)
                 }
@@ -642,6 +750,7 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
 
     fun refreshSystemStatuses() {
         val micGranted = hasPermission(Manifest.permission.RECORD_AUDIO)
+        val cameraGranted = cameraVisionEngine.hasCameraPermission()
         val callGranted = hasPermission(Manifest.permission.CALL_PHONE)
         val smsGranted = hasPermission(Manifest.permission.SEND_SMS)
         val contactsGranted = hasPermission(Manifest.permission.READ_CONTACTS)
@@ -675,12 +784,14 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         kwsModelManager.refreshStatus()
         focusShieldManager.refreshMutedCount()
         smartCallManager.refreshRoleStatus()
+        refreshRecentMiniApps()
 
         _uiState.update {
             it.copy(
                 brainStatus = brain,
                 activeBrainTier = activeTier,
                 hasMicPermission = micGranted,
+                hasCameraPermission = cameraGranted,
                 hasOverlayPermission = overlayGranted,
                 hasCallPermission = callGranted,
                 hasSmsPermission = smsGranted,
@@ -785,6 +896,8 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         smartCallManager.cancelEmergencyStop(reason)
         OverlayBridge.dismissMistakeWarning()
         OverlayBridge.dismissHabitSuggestion()
+        OverlayBridge.clearScreenHighlights()
+        closeCameraVision()
         backgroundQueue.cancelAllActive()
         geminiClient.cancelActiveRequest()
         voiceManager.emergencyStop()
@@ -871,7 +984,11 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
             }
         }
 
-        // 4.5 Phase 5 Direct Triggers (Screen Co-Pilot, Zero-Copy Bridge, Background Queue, Universal App Pilot)
+        // 4.5 Phase 5 & Phase 9 Direct Triggers (Highlight Screen, Screen Co-Pilot, Zero-Copy Bridge, Background Queue, Universal App Pilot)
+        if (BrainRouter.isHighlightScreenCommand(text)) {
+            runHighlightScreen(text)
+            return
+        }
         if (ScreenCoPilot.isExplainScreenCommand(text)) {
             runExplainScreen(text)
             return
@@ -1024,10 +1141,11 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
             )
             voiceManager.speakHindi(confirmation.hindiVoicePrompt, reopenMicAfterSpeaking = true)
         } else {
-            if (speakReply) {
+            val skipIntroForHighlight = action.type == GokuActionType.HIGHLIGHT_SCREEN
+            if (speakReply && !skipIntroForHighlight) {
                 voiceManager.speakHindi(spokenIntro, reopenMicAfterSpeaking = false)
             }
-            executeStructuredAction(action, speakResult = false)
+            executeStructuredAction(action, speakResult = skipIntroForHighlight)
         }
     }
 
@@ -1047,13 +1165,18 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
                 isAlert = !result.success
             )
             if (speakResult || !result.success) {
-                val replyText = if (result.success && introReplyHindi.isNotBlank()) {
+                val replyText = if (result.success && introReplyHindi.isNotBlank() &&
+                    action.type != GokuActionType.HIGHLIGHT_SCREEN
+                ) {
                     "$introReplyHindi ${result.spokenReplyHindi}"
                 } else {
                     result.spokenReplyHindi
                 }
                 appendMessage(ChatSender.GOKU, replyText, isAlert = !result.success)
-                voiceManager.speakHindi(replyText, reopenMicAfterSpeaking = true)
+                val reopenMic = action.type != GokuActionType.CAMERA_LOOK &&
+                    action.type != GokuActionType.HIGHLIGHT_SCREEN &&
+                    action.type != GokuActionType.BUILD_MINI_APP
+                voiceManager.speakHindi(replyText, reopenMicAfterSpeaking = reopenMic)
             }
         }
     }
@@ -1933,11 +2056,20 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         closeSettings()
         activeSkillJob?.cancel()
         activeSkillJob = viewModelScope.launch {
+            val useVirtualDisplay = securePrefs.isVirtualDisplayEnabled()
             val report = skillEngine.runSkill(
                 skill = skill,
                 allowSelfHeal = true,
-                allowVisionFallback = securePrefs.isScreenVisionFallbackEnabled()
+                allowVisionFallback = securePrefs.isScreenVisionFallbackEnabled(),
+                runInVirtualDisplay = useVirtualDisplay
             )
+            if (report.virtualDisplayFallbackReason.isNotBlank()) {
+                appendMessage(
+                    ChatSender.SYSTEM,
+                    "[Virtual Display Fallback] ${report.virtualDisplayFallbackReason}",
+                    isAlert = false
+                )
+            }
             appendMessage(ChatSender.GOKU, report.summaryHindi, isAlert = !report.success)
             showBanner(report.summaryHindi)
             voiceManager.speakHindi(report.summaryHindi, reopenMicAfterSpeaking = false)
@@ -2095,6 +2227,67 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Phase 10: Background Virtual Display & Auto-OTA JSON Skill Sync Actions
+    // -------------------------------------------------------------------------
+
+    fun toggleVirtualDisplay(enabled: Boolean) {
+        securePrefs.setVirtualDisplayEnabled(enabled)
+        val msg = when {
+            enabled && localAdbManager.isConnected ->
+                "Background Virtual Display ON — Skills off-screen chalenge!"
+            enabled ->
+                "Background Virtual Display ON (Local ADB disconnected hone par foreground fallback hoga)."
+            else ->
+                "Background Virtual Display OFF — Skills foreground par chalenge."
+        }
+        showBanner(msg)
+    }
+
+    fun saveOtaSkillsFeedUrl(url: String) {
+        securePrefs.saveOtaSkillsFeedUrl(url)
+    }
+
+    fun toggleAutoOtaSkillSync(enabled: Boolean) {
+        securePrefs.setAutoOtaSkillSyncEnabled(enabled)
+        showBanner(
+            if (enabled) "Overnight Auto-OTA Skill Sync ON (Dream Mode mein sync hoga)."
+            else "Overnight Auto-OTA Skill Sync OFF."
+        )
+    }
+
+    fun syncOtaSkillsNow(rawFeedUrl: String) {
+        val url = rawFeedUrl.trim()
+        securePrefs.saveOtaSkillsFeedUrl(url)
+        viewModelScope.launch {
+            val res = otaSkillSyncEngine.syncFromUrl(url)
+            res.onSuccess { report ->
+                appendMessage(ChatSender.GOKU, "[OTA Sync] ${report.summaryHindi}", isAlert = report.rejectedUnsafeCount > 0)
+                showBanner(report.summaryHindi)
+                voiceManager.speakHindi(report.summaryHindi, reopenMicAfterSpeaking = false)
+            }.onFailure { err ->
+                val msg = err.message ?: "OTA Skill sync fail hua."
+                appendMessage(ChatSender.SYSTEM, "[OTA Sync] $msg", isAlert = true)
+                showBanner(msg)
+            }
+        }
+    }
+
+    fun importOtaSkillsFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val res = otaSkillSyncEngine.importFromUri(uri)
+            res.onSuccess { report ->
+                appendMessage(ChatSender.GOKU, "[JSON Skill Import] ${report.summaryHindi}", isAlert = report.rejectedUnsafeCount > 0)
+                showBanner(report.summaryHindi)
+                voiceManager.speakHindi(report.summaryHindi, reopenMicAfterSpeaking = false)
+            }.onFailure { err ->
+                val msg = err.message ?: "JSON skill pack import fail hua."
+                appendMessage(ChatSender.SYSTEM, "[JSON Skill Import] $msg", isAlert = true)
+                showBanner(msg)
+            }
+        }
+    }
+
     private fun isStartTeachCommand(lower: String): Boolean {
         return lower.contains("seekh lo") ||
             lower.contains("sikh lo") ||
@@ -2147,6 +2340,235 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Phase 9: Live Camera Vision, Screen Highlighter & Background HTML Builder
+    // -------------------------------------------------------------------------
+
+    fun onCameraPermissionResult(granted: Boolean) {
+        _uiState.update { it.copy(hasCameraPermission = granted) }
+        val pending = pendingCameraRequest
+        pendingCameraRequest = null
+        if (granted) {
+            showBanner("Camera permission granted! Live Camera Vision ready hai.")
+            if (pending != null) {
+                openCameraVision(
+                    useFront = pending.isFrontCamera,
+                    query = pending.query,
+                    autoCapture = true
+                )
+            }
+        } else {
+            val persona = activePersona.value
+            val msg = "${persona.userCallName}, Camera permission denied hai — bina permission ke Camera Vision nahi khul sakta."
+            showBanner(msg)
+            appendMessage(ChatSender.SYSTEM, msg, isAlert = true)
+        }
+    }
+
+    fun openCameraVision(
+        useFront: Boolean = false,
+        query: String = "Is camera frame mein kya dikh raha hai? Hinglish mein crisp batao.",
+        autoCapture: Boolean = false
+    ) {
+        if (!cameraVisionEngine.hasCameraPermission()) {
+            pendingCameraRequest = CameraLookRequest(isFrontCamera = useFront, query = query)
+            _uiState.update {
+                it.copy(
+                    isSettingsOpen = false,
+                    pendingCameraRequestId = it.pendingCameraRequestId + 1
+                )
+            }
+            showBanner("Camera Vision ke liye Camera permission grant karein.")
+            return
+        }
+        pendingCameraRequest = null
+        _uiState.update {
+            it.copy(
+                isSettingsOpen = false,
+                cameraVisionOpen = true,
+                cameraUseFront = useFront,
+                cameraQuery = query,
+                cameraAutoCapture = autoCapture,
+                isAnalyzingCamera = false
+            )
+        }
+    }
+
+    fun switchCameraLens(useFront: Boolean) {
+        _uiState.update { it.copy(cameraUseFront = useFront, cameraAutoCapture = false) }
+    }
+
+    fun closeCameraVision() {
+        cameraVisionEngine.unbindAll()
+        _uiState.update {
+            it.copy(
+                cameraVisionOpen = false,
+                cameraAutoCapture = false,
+                isAnalyzingCamera = false
+            )
+        }
+    }
+
+    fun captureAndAnalyzeCameraFrame(customQuery: String = _uiState.value.cameraQuery) {
+        if (_uiState.value.isAnalyzingCamera) return
+        val query = customQuery.trim().ifBlank { "Is camera frame mein kya dikh raha hai? Hinglish mein crisp batao." }
+        val isFront = _uiState.value.cameraUseFront
+        _uiState.update {
+            it.copy(
+                cameraAutoCapture = false,
+                isAnalyzingCamera = true,
+                cameraQuery = query
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val frameRes = cameraVisionEngine.captureCompressedFrame()
+                val bytes = frameRes.getOrElse { err ->
+                    val msg = err.message ?: "Camera frame capture nahi ho paya."
+                    _uiState.update { it.copy(isAnalyzingCamera = false, lastCameraObservation = msg) }
+                    appendMessage(ChatSender.SYSTEM, "[Camera Vision] $msg", isAlert = true)
+                    showBanner(msg)
+                    return@launch
+                }
+                val visionRes = brainRouter.analyzeCameraFrameWithPersona(
+                    imageBytes = bytes,
+                    userQuery = query,
+                    isFrontCamera = isFront
+                )
+                _uiState.update { it.copy(isAnalyzingCamera = false) }
+                visionRes.onSuccess { observation ->
+                    _uiState.update { it.copy(lastCameraObservation = observation) }
+                    appendMessage(ChatSender.GOKU, "[Camera Vision] $observation")
+                    showBanner("Camera Vision complete!")
+                    voiceManager.speakHindi(observation, reopenMicAfterSpeaking = false)
+                }.onFailure { err ->
+                    val msg = err.message ?: PersonaPromptBuilder.buildCameraVisionOfflineMessage(activePersona.value)
+                    _uiState.update { it.copy(lastCameraObservation = msg) }
+                    appendMessage(ChatSender.GOKU, "[Camera Vision] $msg", isAlert = true)
+                    showBanner(msg)
+                    voiceManager.speakHindi(msg, reopenMicAfterSpeaking = false)
+                }
+            } catch (ce: CancellationException) {
+                _uiState.update { it.copy(isAnalyzingCamera = false) }
+                throw ce
+            }
+        }
+    }
+
+    fun runHighlightScreen(query: String = "Is screen ko samjhao aur important buttons highlight karo") {
+        closeSettings()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isThinking = true) }
+            val result = runHighlightScreenInternal(query)
+            _uiState.update { it.copy(isThinking = false) }
+            appendMessage(
+                sender = if (result.success) ChatSender.GOKU else ChatSender.SYSTEM,
+                text = "[Screen Highlighter] ${result.spokenReplyHindi}",
+                isAlert = !result.success
+            )
+            showBanner(result.spokenReplyHindi)
+            voiceManager.speakHindi(result.spokenReplyHindi, reopenMicAfterSpeaking = false)
+        }
+    }
+
+    private suspend fun runHighlightScreenInternal(query: String): ActionExecutionResult {
+        val (pkg, nodes) = GokuAccessibilityService.readVisibleUiNodesWithBounds(limit = 45)
+        val persona = personaManager.getActivePersonaSafe()
+        if (ScreenMistakeBlocker.isSensitiveAppOrScreen(pkg, nodes.map { it.displayText })) {
+            val blockedMsg = "${persona.userCallName}, Privacy Shield active hai — Banking, UPI, ya Password app ki screen highlight ya capture nahi ki ja sakti."
+            return ActionExecutionResult(
+                success = false,
+                engineUsed = ExecutionEngine.ACCESSIBILITY,
+                spokenReplyHindi = blockedMsg,
+                logDetail = "Blocked sensitive screen highlight for $pkg"
+            )
+        }
+        if (!GokuAccessibilityService.isServiceActive.value) {
+            val inactiveMsg = "${persona.userCallName}, Screen Highlighter ke liye pehle Accessibility Service ON karein."
+            return ActionExecutionResult(
+                success = false,
+                engineUsed = ExecutionEngine.ACCESSIBILITY,
+                spokenReplyHindi = inactiveMsg,
+                logDetail = "Accessibility Service inactive"
+            )
+        }
+        val plan = brainRouter.buildScreenHighlightPlan(
+            packageName = pkg,
+            nodes = nodes,
+            userQuery = query
+        )
+        val overlayGranted = Settings.canDrawOverlays(appContext)
+        if (overlayGranted && plan.boxes.isNotEmpty()) {
+            if (!OverlayBridge.isOverlayRunning.value) {
+                GokuOverlayService.start(appContext)
+            }
+            OverlayBridge.showScreenHighlights(plan.boxes)
+        }
+        val finalSummary = if (!overlayGranted && plan.boxes.isNotEmpty()) {
+            "${plan.summaryHindi} (Visual callout boxes dikhane ke liye Overlay permission grant karein.)"
+        } else {
+            plan.summaryHindi
+        }
+        return ActionExecutionResult(
+            success = true,
+            engineUsed = ExecutionEngine.ACCESSIBILITY,
+            spokenReplyHindi = finalSummary,
+            logDetail = "Highlighted ${plan.boxes.size} UI controls on $pkg"
+        )
+    }
+
+    fun refreshRecentMiniApps() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val files = miniAppBuilderEngine.listRecentMiniApps(limit = 8)
+            _uiState.update { it.copy(recentMiniApps = files) }
+        }
+    }
+
+    fun openSavedMiniApp(file: File) {
+        viewModelScope.launch {
+            val openedExternally = miniAppBuilderEngine.tryOpenInExternalBrowser(file)
+            if (!openedExternally) {
+                openMiniAppPreviewInApp(file)
+            } else {
+                showBanner("${file.name} Chrome mein khol diya gaya.")
+            }
+        }
+    }
+
+    fun openMiniAppPreviewInApp(file: File) {
+        viewModelScope.launch {
+            val html = withContext(Dispatchers.IO) {
+                runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("")
+            }
+            if (html.isNotBlank()) {
+                closeSettings()
+                _uiState.update {
+                    it.copy(
+                        previewMiniApp = MiniAppBuildResult(
+                            title = file.nameWithoutExtension,
+                            file = file,
+                            fileUriString = miniAppBuilderEngine.getFileProviderUri(file)?.toString(),
+                            htmlContent = html,
+                            generatedByAi = false
+                        )
+                    )
+                }
+            } else {
+                showBanner("Mini-app HTML file read nahi ho payi.")
+            }
+        }
+    }
+
+    fun tryOpenMiniAppExternally(file: File) {
+        if (!miniAppBuilderEngine.tryOpenInExternalBrowser(file)) {
+            showBanner("External Chrome/HTML viewer uplabdh nahi hai — in-app preview active hai.")
+        }
+    }
+
+    fun dismissMiniAppPreview() {
+        _uiState.update { it.copy(previewMiniApp = null) }
+    }
+
     override fun onCleared() {
         activeChatJob?.cancel()
         activePilotJob?.cancel()
@@ -2156,6 +2578,8 @@ class GokuDashboardViewModel(application: Application) : AndroidViewModel(applic
         backgroundQueue.cancelAllActive()
         smartCallManager.cancelEmergencyStop("App closed")
         geminiClient.cancelActiveRequest()
+        OverlayBridge.clearScreenHighlights()
+        cameraVisionEngine.shutdown()
         localAdbManager.stopMdnsDiscovery()
         offlineLlmEngine.cancelDownload()
         CoroutineScope(Dispatchers.IO).launch {

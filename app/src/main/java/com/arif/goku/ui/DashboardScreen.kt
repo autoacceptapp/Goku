@@ -2,8 +2,11 @@ package com.arif.goku.ui
 
 import android.Manifest
 import android.os.Build
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -40,8 +43,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
@@ -53,6 +60,7 @@ import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -83,6 +91,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -91,12 +102,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.arif.goku.adb.LocalAdbState
 import com.arif.goku.adb.LocalAdbStatus
 import com.arif.goku.brain.ActiveBrainTier
+import com.arif.goku.builder.MiniAppBuildResult
 import com.arif.goku.calls.SmartCallManager
 import com.arif.goku.calls.SmartCallPhase
 import com.arif.goku.safety.PendingSafetyAction
+import com.arif.goku.vision.CameraVisionEngine
 import com.arif.goku.voice.VoiceEngineState
 import com.arif.goku.worker.BackgroundTaskStatus
 import com.example.R
+import kotlinx.coroutines.delay
 import com.example.ui.theme.ArcCyan
 import com.example.ui.theme.ArcCyanContainer
 import com.example.ui.theme.CrimsonContainer
@@ -148,6 +162,8 @@ fun DashboardScreen(
     val logcatReport by viewModel.logcatReport.collectAsStateWithLifecycle()
     val isDiagnosingLogcat by viewModel.isDiagnosingLogcat.collectAsStateWithLifecycle()
     val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
+    val isOtaSyncing by viewModel.isOtaSyncing.collectAsStateWithLifecycle()
+    val lastOtaReport by viewModel.lastOtaReport.collectAsStateWithLifecycle()
     val personas by viewModel.personas.collectAsStateWithLifecycle()
     val activePersona by viewModel.activePersona.collectAsStateWithLifecycle()
 
@@ -158,6 +174,12 @@ fun DashboardScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         viewModel.onMicPermissionResult(granted)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onCameraPermissionResult(granted)
     }
 
     val multiPermissionLauncher = rememberLauncherForActivityResult(
@@ -196,12 +218,27 @@ fun DashboardScreen(
         }
     }
 
+    val otaJsonPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importOtaSkillsFromUri(uri)
+        }
+    }
+
     // Trigger mic if opened from Floating Overlay Orb tap
     LaunchedEffect(autoListenTrigger) {
         if (autoListenTrigger > 0) {
             viewModel.onOrbTapped {
                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
+        }
+    }
+
+    // Request CAMERA permission cleanly if voice/action requested Camera Vision without permission
+    LaunchedEffect(uiState.pendingCameraRequestId) {
+        if (uiState.pendingCameraRequestId > 0) {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
@@ -866,6 +903,8 @@ fun DashboardScreen(
             logcatReport = logcatReport,
             isDiagnosingLogcat = isDiagnosingLogcat,
             isBackupBusy = isBackupBusy,
+            isOtaSyncing = isOtaSyncing,
+            lastOtaReport = lastOtaReport,
             personas = personas,
             activePersona = activePersona,
             onSelectTab = viewModel::selectSettingsTab,
@@ -907,6 +946,13 @@ fun DashboardScreen(
             },
             onSyncBackupToGist = viewModel::syncBackupToGitHubGist,
             onRestoreBackupFromGist = viewModel::restoreBackupFromGitHubGist,
+            onToggleVirtualDisplay = viewModel::toggleVirtualDisplay,
+            onSaveOtaFeedUrl = viewModel::saveOtaSkillsFeedUrl,
+            onToggleAutoOtaSync = viewModel::toggleAutoOtaSkillSync,
+            onSyncOtaSkillsNow = viewModel::syncOtaSkillsNow,
+            onImportOtaJsonPack = {
+                otaJsonPickerLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
             onToggleUniversalPilot = viewModel::toggleUniversalPilot,
             onToggleScreenVision = viewModel::toggleScreenVisionFallback,
             onStartPilotGoal = viewModel::startUniversalPilot,
@@ -981,6 +1027,9 @@ fun DashboardScreen(
             onRequestMicPermission = {
                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             },
+            onRequestCameraPermission = {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            },
             onRequestActionPermissions = {
                 val perms = buildList {
                     add(Manifest.permission.CALL_PHONE)
@@ -996,7 +1045,33 @@ fun DashboardScreen(
             onScanPhoneDoctor = viewModel::scanPhoneDoctor,
             onCleanBackgroundApps = viewModel::cleanHeavyBackgroundApps,
             onRefreshApps = viewModel::loadFreezableApps,
-            onToggleFreeze = viewModel::toggleAppFreeze
+            onToggleFreeze = viewModel::toggleAppFreeze,
+            onOpenCameraVision = { useFront -> viewModel.openCameraVision(useFront = useFront) },
+            onHighlightScreen = { viewModel.runHighlightScreen() },
+            onOpenMiniAppFile = viewModel::openSavedMiniApp,
+            onPreviewMiniAppFile = viewModel::openMiniAppPreviewInApp
+        )
+    }
+
+    if (uiState.cameraVisionOpen) {
+        CameraVisionDialog(
+            cameraVisionEngine = viewModel.cameraVisionEngine,
+            useFrontCamera = uiState.cameraUseFront,
+            initialQuery = uiState.cameraQuery,
+            autoCapturePending = uiState.cameraAutoCapture,
+            isAnalyzing = uiState.isAnalyzingCamera,
+            lastObservation = uiState.lastCameraObservation,
+            onSwitchLens = { viewModel.switchCameraLens(!uiState.cameraUseFront) },
+            onCaptureAndAnalyze = { query -> viewModel.captureAndAnalyzeCameraFrame(query) },
+            onDismiss = viewModel::closeCameraVision
+        )
+    }
+
+    uiState.previewMiniApp?.let { builtApp ->
+        MiniAppWebViewDialog(
+            miniApp = builtApp,
+            onOpenInChrome = { viewModel.tryOpenMiniAppExternally(builtApp.file) },
+            onDismiss = viewModel::dismissMiniAppPreview
         )
     }
 }
@@ -1620,4 +1695,346 @@ private fun SafetyConfirmationDialog(
             }
         }
     )
+}
+
+@Composable
+private fun CameraVisionDialog(
+    cameraVisionEngine: CameraVisionEngine,
+    useFrontCamera: Boolean,
+    initialQuery: String,
+    autoCapturePending: Boolean,
+    isAnalyzing: Boolean,
+    lastObservation: String?,
+    onSwitchLens: () -> Unit,
+    onCaptureAndAnalyze: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var queryInput by remember(initialQuery) {
+        mutableStateOf(initialQuery.ifBlank { "Is frame mein kya dikh raha hai? Hinglish mein crisp batao." })
+    }
+    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    var cameraReady by remember(useFrontCamera) { mutableStateOf(false) }
+    var cameraStatusText by remember(useFrontCamera) {
+        mutableStateOf(if (useFrontCamera) "Front camera start ho raha hai…" else "Back camera start ho raha hai…")
+    }
+    var autoCaptureTriggered by remember(useFrontCamera, autoCapturePending) { mutableStateOf(false) }
+
+    LaunchedEffect(previewViewRef, useFrontCamera) {
+        val pv = previewViewRef ?: return@LaunchedEffect
+        cameraReady = false
+        cameraVisionEngine.bindPreview(
+            lifecycleOwner = lifecycleOwner,
+            previewView = pv,
+            useFrontCamera = useFrontCamera
+        ) { ready, msg ->
+            cameraReady = ready
+            cameraStatusText = msg
+        }
+    }
+
+    LaunchedEffect(cameraReady, autoCapturePending) {
+        if (cameraReady && autoCapturePending && !autoCaptureTriggered && !isAnalyzing) {
+            autoCaptureTriggered = true
+            delay(700L)
+            onCaptureAndAnalyze(queryInput)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            cameraVisionEngine.unbindAll()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = DeepHudSurface,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 560.dp)
+                .testTag("camera_vision_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.CameraAlt, contentDescription = null, tint = ArcCyan, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (useFrontCamera) "Live Vision (Front Cam)" else "Live Vision (Back Cam)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ArcCyan
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onSwitchLens,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("camera_vision_switch_lens_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Cameraswitch,
+                                contentDescription = "Switch front/back camera",
+                                tint = ArcCyan
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("camera_vision_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Close Camera Vision",
+                                tint = TextSecondary
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(ObsidianVoid),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PreviewView(ctx).apply {
+                                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                scaleType = PreviewView.ScaleType.FILL_CENTER
+                            }.also { previewViewRef = it }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (isAnalyzing) {
+                        Surface(
+                            color = ObsidianVoid.copy(alpha = 0.78f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    color = ArcCyan,
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = "Frame analyze ho raha hai…",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ArcCyan
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = cameraStatusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (cameraReady) EmeraldOnline else GokuAmber
+                )
+
+                OutlinedTextField(
+                    value = queryInput,
+                    onValueChange = { queryInput = it },
+                    label = { Text("Kya dekhna ya dhundhna hai?") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("camera_vision_query_input")
+                )
+
+                if (!lastObservation.isNullOrBlank()) {
+                    Surface(
+                        color = ObsidianVoid,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, HudOutline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = lastObservation,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .weight(0.38f)
+                            .testTag("camera_vision_done_button")
+                    ) {
+                        Text("Close")
+                    }
+                    Button(
+                        onClick = { onCaptureAndAnalyze(queryInput) },
+                        enabled = !isAnalyzing,
+                        modifier = Modifier
+                            .weight(0.62f)
+                            .testTag("camera_vision_capture_button")
+                    ) {
+                        Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isAnalyzing) "Analyzing…" else "Capture & Ask")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniAppWebViewDialog(
+    miniApp: MiniAppBuildResult,
+    onOpenInChrome: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = DeepHudSurface,
+            shape = RoundedCornerShape(20.dp),
+            border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth(0.96f)
+                .fillMaxHeight(0.86f)
+                .testTag("miniapp_webview_dialog")
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = miniApp.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ArcCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = miniApp.file.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onOpenInChrome,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("miniapp_open_chrome_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.OpenInBrowser,
+                                contentDescription = "Open mini-app in Chrome",
+                                tint = ArcCyan
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("miniapp_close_preview_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Close mini-app preview",
+                                tint = TextSecondary
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ObsidianVoid)
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                webViewClient = WebViewClient()
+                                runCatching {
+                                    loadDataWithBaseURL(
+                                        "https://goku.local/",
+                                        miniApp.htmlContent,
+                                        "text/html",
+                                        "UTF-8",
+                                        null
+                                    )
+                                }
+                            }
+                        },
+                        update = { webView ->
+                            if (webView.tag != miniApp.file.absolutePath) {
+                                webView.tag = miniApp.file.absolutePath
+                                runCatching {
+                                    webView.loadDataWithBaseURL(
+                                        "https://goku.local/",
+                                        miniApp.htmlContent,
+                                        "text/html",
+                                        "UTF-8",
+                                        null
+                                    )
+                                }
+                            }
+                        },
+                        onRelease = { webView ->
+                            runCatching {
+                                webView.stopLoading()
+                                webView.destroy()
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
 }

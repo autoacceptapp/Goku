@@ -16,10 +16,13 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.School
@@ -52,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.arif.goku.data.GokuUserSettings
 import com.arif.goku.data.db.SkillEntity
 import com.arif.goku.data.db.SkillMode
+import com.arif.goku.skills.OtaSkillSyncReport
 import com.arif.goku.skills.SkillEngineUiState
 import com.arif.goku.skills.TeachSessionState
 import com.arif.goku.system.DiagnosisCategory
@@ -75,6 +79,9 @@ fun SkillsAndBackupSettingsSection(
     logcatReport: LogcatDiagnosisReport?,
     isDiagnosingLogcat: Boolean,
     isBackupBusy: Boolean,
+    adbConnected: Boolean = false,
+    isOtaSyncing: Boolean = false,
+    lastOtaReport: OtaSkillSyncReport? = null,
     onStartTeachMode: (String) -> Unit,
     onFinishTeachMode: () -> Unit,
     onCancelTeachMode: () -> Unit,
@@ -89,11 +96,19 @@ fun SkillsAndBackupSettingsSection(
     onExportEncryptedBackup: (String) -> Unit,
     onRestoreEncryptedBackup: (String) -> Unit,
     onSyncBackupToGist: (String) -> Unit,
-    onRestoreBackupFromGist: (String) -> Unit
+    onRestoreBackupFromGist: (String) -> Unit,
+    onToggleVirtualDisplay: (Boolean) -> Unit = {},
+    onSaveOtaFeedUrl: (String) -> Unit = {},
+    onToggleAutoOtaSync: (Boolean) -> Unit = {},
+    onSyncOtaSkillsNow: (String) -> Unit = {},
+    onImportOtaJsonPack: () -> Unit = {}
 ) {
     var teachHintInput by remember { mutableStateOf("") }
     var newSkillGoalInput by remember { mutableStateOf("") }
     var backupPassphrase by remember { mutableStateOf("") }
+    var otaFeedUrlInput by remember(userSettings.otaSkillsFeedUrl) {
+        mutableStateOf(userSettings.otaSkillsFeedUrl)
+    }
     var editingSkill by remember { mutableStateOf<SkillEntity?>(null) }
 
     // 1. Smart Teach-by-Example Card
@@ -476,6 +491,181 @@ fun SkillsAndBackupSettingsSection(
                     color = EmeraldOnline,
                     modifier = Modifier.padding(10.dp)
                 )
+            }
+        }
+    }
+
+    // 4.5 Phase 10: Background Virtual Display Execution Card
+    Phase7Card {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Filled.Layers, contentDescription = null, tint = ArcCyan, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Background Virtual Display", style = MaterialTheme.typography.titleSmall)
+            }
+            Phase7Pill(
+                label = when {
+                    userSettings.virtualDisplayEnabled && adbConnected -> "ADB READY"
+                    userSettings.virtualDisplayEnabled -> "ADB NEEDED"
+                    else -> "FOREGROUND"
+                },
+                color = when {
+                    userSettings.virtualDisplayEnabled && adbConnected -> EmeraldOnline
+                    userSettings.virtualDisplayEnabled -> GokuAmber
+                    else -> TextSecondary
+                }
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Local ADB connected hone par Skills off-screen 720x1280 Virtual Display par chalta hai. Block ya disconnect hone par auto foreground Pilot fallback hota hai.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = userSettings.virtualDisplayEnabled,
+                onCheckedChange = onToggleVirtualDisplay,
+                modifier = Modifier.testTag("virtual_display_switch")
+            )
+        }
+    }
+
+    // 4.6 Phase 10: Auto-OTA JSON Skill Sync & Safety Validator Card
+    Phase7Card {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Filled.CloudSync, contentDescription = null, tint = EmeraldOnline, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Auto-OTA Skill Sync (JSON)", style = MaterialTheme.typography.titleSmall)
+            }
+            Phase7Pill(
+                label = when {
+                    isOtaSyncing -> "SYNCING…"
+                    userSettings.autoOtaSkillSyncEnabled -> "AUTO ON"
+                    else -> "SAFETY GUARD"
+                },
+                color = when {
+                    isOtaSyncing -> GokuAmber
+                    userSettings.autoOtaSkillSyncEnabled -> EmeraldOnline
+                    else -> ArcCyan
+                }
+            )
+        }
+
+        Text(
+            text = "HTTPS skill feed ya local JSON pack se verified Skills import karein. Destructive ADB commands (rm, pm uninstall, reboot, su, format) SafetyGuard automatically block karta hai.",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary
+        )
+
+        OutlinedTextField(
+            value = otaFeedUrlInput,
+            onValueChange = { otaFeedUrlInput = it },
+            label = { Text("HTTPS OTA Skill Feed URL (.json)") },
+            placeholder = { Text("https://raw.githubusercontent.com/.../skills.json") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("ota_feed_url_input")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Overnight Auto-OTA Sync (inside Dream Mode)",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Switch(
+                checked = userSettings.autoOtaSkillSyncEnabled,
+                onCheckedChange = { enabled ->
+                    if (otaFeedUrlInput.trim() != userSettings.otaSkillsFeedUrl) {
+                        onSaveOtaFeedUrl(otaFeedUrlInput)
+                    }
+                    onToggleAutoOtaSync(enabled)
+                },
+                modifier = Modifier.testTag("auto_ota_sync_switch")
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { onSyncOtaSkillsNow(otaFeedUrlInput) },
+                enabled = !isOtaSyncing && otaFeedUrlInput.trim().startsWith("https://", ignoreCase = true),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("sync_ota_skills_now_button")
+            ) {
+                Icon(Icons.Filled.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (isOtaSyncing) "Syncing…" else "Sync Skills Now")
+            }
+            OutlinedButton(
+                onClick = onImportOtaJsonPack,
+                enabled = !isOtaSyncing,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("import_ota_json_button")
+            ) {
+                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Import JSON")
+            }
+        }
+
+        val syncStatusText = lastOtaReport?.summaryHindi ?: userSettings.lastOtaSyncSummary
+        if (syncStatusText.isNotBlank()) {
+            val hasRejections = (lastOtaReport?.rejectedUnsafeCount ?: 0) > 0
+            Surface(
+                color = ObsidianVoid.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (hasRejections) GokuAmber.copy(alpha = 0.55f) else EmeraldOnline.copy(alpha = 0.4f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ota_sync_status_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = syncStatusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hasRejections) GokuAmber else EmeraldOnline
+                    )
+                    if (lastOtaReport != null && lastOtaReport.rejectedReasons.isNotEmpty()) {
+                        Text(
+                            text = "Blocked: ${lastOtaReport.rejectedReasons.first()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CrimsonEmergency
+                        )
+                    }
+                }
             }
         }
     }

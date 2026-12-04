@@ -8,8 +8,11 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
@@ -27,14 +30,17 @@ import com.example.MainActivity
 import com.example.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -76,6 +82,15 @@ data class OverlayHabitDecision(
     val runNow: Boolean
 )
 
+data class ScreenHighlightBox(
+    val index: Int,
+    val label: String,
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int
+)
+
 /**
  * Shared reactive bridge between GokuDashboardViewModel, Mistake Blocker, Background Queue,
  * Habit Predictor, and GokuOverlayService.
@@ -107,6 +122,12 @@ object OverlayBridge {
 
     private val _habitDecisions = MutableSharedFlow<OverlayHabitDecision>(extraBufferCapacity = 8)
     val habitDecisions: SharedFlow<OverlayHabitDecision> = _habitDecisions.asSharedFlow()
+
+    private val _screenHighlights = MutableStateFlow<List<ScreenHighlightBox>>(emptyList())
+    val screenHighlights: StateFlow<List<ScreenHighlightBox>> = _screenHighlights.asStateFlow()
+
+    private val _highlightSeq = MutableStateFlow(0L)
+    val highlightSeq: StateFlow<Long> = _highlightSeq.asStateFlow()
 
     fun setRunning(running: Boolean) {
         _isOverlayRunning.value = running
@@ -153,6 +174,16 @@ object OverlayBridge {
     fun emitCommand(cmd: OverlayCommand) {
         _commands.tryEmit(cmd)
     }
+
+    fun showScreenHighlights(boxes: List<ScreenHighlightBox>) {
+        _screenHighlights.value = boxes.take(4)
+        _highlightSeq.value = _highlightSeq.value + 1L
+    }
+
+    fun clearScreenHighlights() {
+        _screenHighlights.value = emptyList()
+        _highlightSeq.value = _highlightSeq.value + 1L
+    }
 }
 
 /**
@@ -173,6 +204,8 @@ class GokuOverlayService : Service() {
     private var queueBadgeView: TextView? = null
     private var mistakeAlertView: LinearLayout? = null
     private var habitSuggestionView: LinearLayout? = null
+    private var screenHighlighterView: ScreenHighlighterOverlayView? = null
+    private var highlightDismissJob: Job? = null
     private var observersStarted = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -233,6 +266,13 @@ class GokuOverlayService : Service() {
             serviceScope.launch {
                 OverlayBridge.isTeaching.collect { teaching ->
                     updateTeachButtonVisual(teaching)
+                }
+            }
+            serviceScope.launch {
+                combine(OverlayBridge.screenHighlights, OverlayBridge.highlightSeq) { boxes, _ ->
+                    boxes
+                }.collect { boxes ->
+                    renderScreenHighlightsOverlay(boxes)
                 }
             }
         }
@@ -711,6 +751,58 @@ class GokuOverlayService : Service() {
         habitSuggestionView = null
     }
 
+    /**
+     * Phase 9 Floating Screen Highlighter: draws non-touchable glowing neon bounding boxes +
+     * numbered callout badges over underlying apps, auto-dismissing after 8 seconds.
+     */
+    private fun renderScreenHighlightsOverlay(boxes: List<ScreenHighlightBox>) {
+        highlightDismissJob?.cancel()
+        highlightDismissJob = null
+
+        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as? WindowManager) ?: return
+        removeScreenHighlighterView(wm)
+        if (boxes.isEmpty()) return
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+
+        val overlayView = ScreenHighlighterOverlayView(this, boxes)
+        try {
+            wm.addView(overlayView, params)
+            screenHighlighterView = overlayView
+            highlightDismissJob = serviceScope.launch {
+                delay(HIGHLIGHT_AUTO_DISMISS_MS)
+                OverlayBridge.clearScreenHighlights()
+            }
+        } catch (_: Throwable) {
+            screenHighlighterView = null
+        }
+    }
+
+    private fun removeScreenHighlighterView(wm: WindowManager?) {
+        screenHighlighterView?.let { view ->
+            try {
+                wm?.removeView(view)
+            } catch (_: Throwable) {
+            }
+        }
+        screenHighlighterView = null
+    }
+
     private fun ensureNotificationChannel() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val channel = NotificationChannel(
@@ -763,9 +855,12 @@ class GokuOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        highlightDismissJob?.cancel()
+        highlightDismissJob = null
         serviceScope.cancel()
         removeMistakeOverlayView(windowManager)
         removeHabitSuggestionView(windowManager)
+        removeScreenHighlighterView(windowManager)
         overlayContainer?.let { view ->
             try {
                 windowManager?.removeView(view)
@@ -773,13 +868,112 @@ class GokuOverlayService : Service() {
             }
         }
         overlayContainer = null
+        OverlayBridge.clearScreenHighlights()
         OverlayBridge.setRunning(false)
         super.onDestroy()
+    }
+
+    private class ScreenHighlighterOverlayView(
+        context: Context,
+        private val boxes: List<ScreenHighlightBox>
+    ) : View(context) {
+
+        private val density = resources.displayMetrics.density
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 7f * density
+            color = Color.argb(95, 0, 229, 255)
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f * density
+            color = Color.parseColor("#00E5FF")
+        }
+        private val amberBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f * density
+            color = Color.parseColor("#FFAB00")
+        }
+        private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#EA070B14")
+        }
+        private val badgeCirclePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#00E5FF")
+        }
+        private val badgeNumPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#070B14")
+            textSize = 12f * density
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 11.5f * density
+            isFakeBoldText = true
+        }
+        private val screenLoc = IntArray(2)
+        private val drawRect = RectF()
+        private val pillRect = RectF()
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            getLocationOnScreen(screenLoc)
+            val offsetX = screenLoc[0].toFloat()
+            val offsetY = screenLoc[1].toFloat()
+            val corner = 12f * density
+            val pad = 4f * density
+
+            boxes.forEachIndexed { idx, box ->
+                val l = (box.left - offsetX - pad).coerceAtLeast(2f)
+                val t = (box.top - offsetY - pad).coerceAtLeast(2f)
+                val r = (box.right - offsetX + pad).coerceAtMost(width.toFloat() - 2f)
+                val b = (box.bottom - offsetY + pad).coerceAtMost(height.toFloat() - 2f)
+                if (r <= l || b <= t) return@forEachIndexed
+
+                drawRect.set(l, t, r, b)
+                canvas.drawRoundRect(drawRect, corner, corner, glowPaint)
+                canvas.drawRoundRect(
+                    drawRect,
+                    corner,
+                    corner,
+                    if (idx == 0) amberBorderPaint else borderPaint
+                )
+
+                val cleanLabel = box.label.take(26).ifBlank { "Item ${box.index}" }
+                val textWidth = labelTextPaint.measureText(cleanLabel)
+                val badgeRadius = 11f * density
+                val pillHeight = 24f * density
+                val pillWidth = (badgeRadius * 2f) + textWidth + (18f * density)
+
+                val pillLeft = l.coerceIn(8f * density, (width - pillWidth - 8f * density).coerceAtLeast(8f * density))
+                val pillTop = if (t - pillHeight - 6f * density >= 12f * density) {
+                    t - pillHeight - 6f * density
+                } else {
+                    (b + 6f * density).coerceAtMost(height - pillHeight - 12f * density)
+                }
+
+                pillRect.set(pillLeft, pillTop, pillLeft + pillWidth, pillTop + pillHeight)
+                canvas.drawRoundRect(pillRect, 99f * density, 99f * density, pillPaint)
+                canvas.drawRoundRect(pillRect, 99f * density, 99f * density, borderPaint)
+
+                val cx = pillLeft + badgeRadius + 4f * density
+                val cy = pillTop + pillHeight / 2f
+                canvas.drawCircle(cx, cy, badgeRadius - 1.5f * density, badgeCirclePaint)
+                val numBaseline = cy - (badgeNumPaint.descent() + badgeNumPaint.ascent()) / 2f
+                canvas.drawText(box.index.toString(), cx, numBaseline, badgeNumPaint)
+
+                val textBaseline = cy - (labelTextPaint.descent() + labelTextPaint.ascent()) / 2f
+                canvas.drawText(cleanLabel, cx + badgeRadius + 5f * density, textBaseline, labelTextPaint)
+            }
+        }
     }
 
     companion object {
         private const val CHANNEL_ID = "goku_overlay_channel"
         private const val NOTIFICATION_ID = 2045
+        private const val HIGHLIGHT_AUTO_DISMISS_MS = 8_000L
         const val ACTION_STOP_OVERLAY = "com.arif.goku.action.STOP_OVERLAY"
         const val EXTRA_TRIGGER_VOICE_LISTEN = "com.arif.goku.extra.TRIGGER_LISTEN"
 

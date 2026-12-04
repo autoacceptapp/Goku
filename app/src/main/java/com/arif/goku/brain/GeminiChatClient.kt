@@ -248,6 +248,48 @@ class GeminiChatClient(
         first
     }
 
+    /**
+     * Phase 9 Live Camera Vision & Object Finder call styled with the active `PersonaEntity`.
+     */
+    suspend fun analyzeCameraFrame(
+        imageBytes: ByteArray,
+        userQuery: String,
+        isFrontCamera: Boolean,
+        persona: PersonaEntity? = null
+    ): GeminiReplyResult {
+        val status = checkBrainStatus()
+        if (status != BrainConnectionStatus.ONLINE) {
+            return GeminiReplyResult.Error(
+                PersonaPromptBuilder.buildCameraVisionOfflineMessage(persona)
+            )
+        }
+        val lensLabel = if (isFrontCamera) "Front Selfie Camera" else "Back Main Camera"
+        val visionSystemPrompt = if (persona != null) {
+            PersonaPromptBuilder.buildGeminiSystemPrompt(
+                persona = persona,
+                smartContextDirective = "LIVE CAMERA VISION ($lensLabel): Describe clearly what is visible in 1-3 short plain sentences without markdown. If user is searching for an object (like glasses/chashma, bottle, keys, phone), clearly say whether it is visible and roughly where (left/right/center/desk).",
+                actionProtocolBlock = ""
+            )
+        } else {
+            "Tum Goku Live Camera Vision ho ($lensLabel). Photo mein kya dikh raha hai aur user jo dhoond raha hai woh kahan hai, 1-3 chhote friendly Hinglish sentences mein batao (no markdown)."
+        }
+
+        val prompt = buildString {
+            appendLine("Camera Lens: $lensLabel")
+            appendLine("User Request: ${userQuery.ifBlank { "Batao camera ke samne kya dikh raha hai?" }}")
+            append("Inspect the captured camera frame carefully and answer the user in character.")
+        }
+
+        return sendVisionPrompt(
+            prompt = prompt,
+            imageBytes = imageBytes,
+            mimeType = "image/jpeg",
+            systemInstruction = visionSystemPrompt,
+            includeGoogleSearchTool = false,
+            maxOutputTokens = 380
+        )
+    }
+
     private fun executeStatelessCall(
         endpoint: String,
         apiKey: String,
@@ -479,7 +521,10 @@ class GeminiChatClient(
                 "TOGGLE_TORCH (enabled=true/false), ADJUST_VOLUME (target='UP'|'DOWN'|'MUTE'|'MAX', value=0..100 optional), " +
                 "SET_ALARM (target='HH:mm', text='label'), DEV_GITHUB_BUILD (target=optional repo), DEV_TERMUX_CMD (text=shell command), " +
                 "READ_NOTIFICATIONS, READ_SCREEN, PHONE_DOCTOR, FREEZE_APP (target=app/pkg), UNFREEZE_APP (target=app/pkg), " +
-                "GLOBAL_NAV (target='HOME'|'BACK'|'NOTIFICATIONS'), FOCUS_MODE (enabled=true/false for Kaam/Focus Mode).\n" +
+                "GLOBAL_NAV (target='HOME'|'BACK'|'NOTIFICATIONS'), FOCUS_MODE (enabled=true/false for Kaam/Focus Mode), " +
+                "CAMERA_LOOK (setting='front'|'back', target=object or scene query), " +
+                "HIGHLIGHT_SCREEN (target=optional focus question), " +
+                "BUILD_MINI_APP (target=short title, text=html webpage prompt).\n" +
                 "Agar user normal sawal pooche (koi phone action nahi), to JSON block bilkul mat bhejo."
 
         private const val SYSTEM_PROMPT_PHASE4 =

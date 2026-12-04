@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeveloperMode
@@ -96,6 +97,7 @@ import com.arif.goku.dev.GitHubBuildReport
 import com.arif.goku.habits.PredictedHabitSuggestion
 import com.arif.goku.pilot.PilotState
 import com.arif.goku.safety.BlockedMistakeRecord
+import com.arif.goku.skills.OtaSkillSyncReport
 import com.arif.goku.skills.SkillEngineUiState
 import com.arif.goku.skills.TeachSessionState
 import com.arif.goku.system.FocusShieldState
@@ -118,6 +120,7 @@ import com.example.ui.theme.EmeraldOnline
 import com.example.ui.theme.GokuAmber
 import com.example.ui.theme.HudOutline
 import com.example.ui.theme.ObsidianVoid
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -153,6 +156,8 @@ fun SettingsSheet(
     logcatReport: LogcatDiagnosisReport?,
     isDiagnosingLogcat: Boolean,
     isBackupBusy: Boolean,
+    isOtaSyncing: Boolean = false,
+    lastOtaReport: OtaSkillSyncReport? = null,
     personas: List<PersonaEntity>,
     activePersona: PersonaEntity,
     onSelectTab: (SettingsTab) -> Unit,
@@ -188,6 +193,11 @@ fun SettingsSheet(
     onRestoreEncryptedBackup: (String) -> Unit,
     onSyncBackupToGist: (String) -> Unit,
     onRestoreBackupFromGist: (String) -> Unit,
+    onToggleVirtualDisplay: (Boolean) -> Unit = {},
+    onSaveOtaFeedUrl: (String) -> Unit = {},
+    onToggleAutoOtaSync: (Boolean) -> Unit = {},
+    onSyncOtaSkillsNow: (String) -> Unit = {},
+    onImportOtaJsonPack: () -> Unit = {},
     onToggleUniversalPilot: (Boolean) -> Unit,
     onToggleScreenVision: (Boolean) -> Unit,
     onStartPilotGoal: (String) -> Unit,
@@ -242,12 +252,17 @@ fun SettingsSheet(
     onReadNotificationsAloud: () -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
     onRequestMicPermission: () -> Unit,
+    onRequestCameraPermission: () -> Unit = {},
     onRequestActionPermissions: () -> Unit,
     onApplyGhostSetting: (GhostSettingType, Boolean?, Int?) -> Unit,
     onScanPhoneDoctor: () -> Unit,
     onCleanBackgroundApps: () -> Unit,
     onRefreshApps: () -> Unit,
-    onToggleFreeze: (FreezableAppInfo) -> Unit
+    onToggleFreeze: (FreezableAppInfo) -> Unit,
+    onOpenCameraVision: (Boolean) -> Unit = {},
+    onHighlightScreen: () -> Unit = {},
+    onOpenMiniAppFile: (File) -> Unit = {},
+    onPreviewMiniAppFile: (File) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -417,6 +432,9 @@ fun SettingsSheet(
                         logcatReport = logcatReport,
                         isDiagnosingLogcat = isDiagnosingLogcat,
                         isBackupBusy = isBackupBusy,
+                        adbConnected = adbStatus.state == LocalAdbState.CONNECTED,
+                        isOtaSyncing = isOtaSyncing,
+                        lastOtaReport = lastOtaReport,
                         onStartTeachMode = onStartTeachMode,
                         onFinishTeachMode = onFinishTeachMode,
                         onCancelTeachMode = onCancelTeachMode,
@@ -431,7 +449,12 @@ fun SettingsSheet(
                         onExportEncryptedBackup = onExportEncryptedBackup,
                         onRestoreEncryptedBackup = onRestoreEncryptedBackup,
                         onSyncBackupToGist = onSyncBackupToGist,
-                        onRestoreBackupFromGist = onRestoreBackupFromGist
+                        onRestoreBackupFromGist = onRestoreBackupFromGist,
+                        onToggleVirtualDisplay = onToggleVirtualDisplay,
+                        onSaveOtaFeedUrl = onSaveOtaFeedUrl,
+                        onToggleAutoOtaSync = onToggleAutoOtaSync,
+                        onSyncOtaSkillsNow = onSyncOtaSkillsNow,
+                        onImportOtaJsonPack = onImportOtaJsonPack
                     )
 
                     SettingsTab.PILOT_QUEUE -> PilotAndQueueSettingsSection(
@@ -451,7 +474,12 @@ fun SettingsSheet(
                         onQuickZeroCopyBillToNotes = onQuickZeroCopyBillToNotes,
                         onEnqueueBackgroundTask = onEnqueueBackgroundTask,
                         onCancelBackgroundTask = onCancelBackgroundTask,
-                        onClearFinishedBackgroundTasks = onClearFinishedBackgroundTasks
+                        onClearFinishedBackgroundTasks = onClearFinishedBackgroundTasks,
+                        recentMiniApps = uiState.recentMiniApps,
+                        onOpenCameraVision = onOpenCameraVision,
+                        onHighlightScreen = onHighlightScreen,
+                        onOpenMiniAppFile = onOpenMiniAppFile,
+                        onPreviewMiniAppFile = onPreviewMiniAppFile
                     )
 
                     SettingsTab.CALLS_HABITS -> CallsAndHabitsSettingsSection(
@@ -542,6 +570,7 @@ fun SettingsSheet(
                         onReadNotificationsAloud = onReadNotificationsAloud,
                         onToggleOverlay = onToggleOverlay,
                         onRequestMicPermission = onRequestMicPermission,
+                        onRequestCameraPermission = onRequestCameraPermission,
                         onRequestActionPermissions = onRequestActionPermissions
                     )
 
@@ -1057,6 +1086,7 @@ private fun ControlSettingsSection(
     onReadNotificationsAloud: () -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
     onRequestMicPermission: () -> Unit,
+    onRequestCameraPermission: () -> Unit,
     onRequestActionPermissions: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1238,6 +1268,7 @@ private fun ControlSettingsSection(
         }
 
         PermissionRow("Microphone (Voice)", uiState.hasMicPermission)
+        PermissionRow("Camera (Live Vision)", uiState.hasCameraPermission)
         PermissionRow("Phone Call (CALL_PHONE)", uiState.hasCallPermission)
         PermissionRow("SMS Dispatch (SEND_SMS)", uiState.hasSmsPermission)
         PermissionRow("Contacts Lookup (READ_CONTACTS)", uiState.hasContactsPermission)
@@ -1254,6 +1285,18 @@ private fun ControlSettingsSection(
                     Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Mic")
+                }
+            }
+            if (!uiState.hasCameraPermission) {
+                Button(
+                    onClick = onRequestCameraPermission,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("request_camera_permission_button")
+                ) {
+                    Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Camera")
                 }
             }
             Button(

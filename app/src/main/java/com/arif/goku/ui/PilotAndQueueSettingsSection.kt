@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.ReceiptLong
@@ -25,6 +28,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Web
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -65,6 +69,7 @@ import com.example.ui.theme.GokuAmber
 import com.example.ui.theme.HudOutline
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.TextSecondary
+import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -85,11 +90,129 @@ fun PilotAndQueueSettingsSection(
     onQuickZeroCopyBillToNotes: () -> Unit,
     onEnqueueBackgroundTask: (BackgroundTaskType, String) -> Unit,
     onCancelBackgroundTask: (String) -> Unit,
-    onClearFinishedBackgroundTasks: () -> Unit
+    onClearFinishedBackgroundTasks: () -> Unit,
+    recentMiniApps: List<File> = emptyList(),
+    onOpenCameraVision: (Boolean) -> Unit = {},
+    onHighlightScreen: () -> Unit = {},
+    onOpenMiniAppFile: (File) -> Unit = {},
+    onPreviewMiniAppFile: (File) -> Unit = {}
 ) {
     var pilotGoalInput by remember { mutableStateOf("") }
     var selectedTaskType by remember { mutableStateOf(BackgroundTaskType.WEB_RESEARCH) }
     var queueQueryInput by remember { mutableStateOf("") }
+
+    // 0. Phase 9: Live Camera Vision, Screen Highlighter & Mini-App Studio
+    PilotCardContainer {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Filled.CameraAlt, contentDescription = null, tint = ArcCyan, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Vision, Highlighter & Mini-Apps", style = MaterialTheme.typography.titleSmall)
+            }
+            PilotMiniPill(label = "PHASE 9", color = ArcCyan)
+        }
+        Text(
+            text = "CameraX live vision in character voice, non-touchable neon screen callouts, aur offline/AI HTML5 mini-app builder.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { onOpenCameraVision(false) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("phase9_back_camera_button")
+            ) {
+                Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Back Cam", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            OutlinedButton(
+                onClick = { onOpenCameraVision(true) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("phase9_front_camera_button")
+            ) {
+                Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Front Cam", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        OutlinedButton(
+            onClick = onHighlightScreen,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("phase9_highlight_screen_button")
+        ) {
+            Icon(Icons.Filled.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Highlight Important Screen Controls (8s)")
+        }
+
+        if (recentMiniApps.isNotEmpty()) {
+            HorizontalDivider(color = HudOutline)
+            Text("Built HTML5 Mini-Apps (${recentMiniApps.size})", style = MaterialTheme.typography.labelMedium, color = ArcCyan)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                recentMiniApps.take(4).forEach { file ->
+                    Surface(
+                        color = ObsidianVoid,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, HudOutline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.Web, contentDescription = null, tint = EmeraldOnline, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = file.name,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                OutlinedButton(
+                                    onClick = { onPreviewMiniAppFile(file) },
+                                    modifier = Modifier.testTag("preview_miniapp_${file.name}")
+                                ) {
+                                    Text("Preview", style = MaterialTheme.typography.labelSmall)
+                                }
+                                IconButton(
+                                    onClick = { onOpenMiniAppFile(file) },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("open_miniapp_${file.name}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.OpenInBrowser,
+                                        contentDescription = "Open mini-app in browser",
+                                        tint = ArcCyan
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // 1. Universal App Pilot & Screen Vision Fallback
     PilotCardContainer {
@@ -473,7 +596,13 @@ fun PilotAndQueueSettingsSection(
                 backgroundTasks.take(8).forEach { task ->
                     BackgroundTaskRowCard(
                         task = task,
-                        onCancel = { onCancelBackgroundTask(task.id) }
+                        onCancel = { onCancelBackgroundTask(task.id) },
+                        onOpenArtifact = task.artifactPath?.let { path ->
+                            { onOpenMiniAppFile(File(path)) }
+                        },
+                        onPreviewArtifact = task.artifactPath?.let { path ->
+                            { onPreviewMiniAppFile(File(path)) }
+                        }
                     )
                 }
             }
@@ -484,7 +613,9 @@ fun PilotAndQueueSettingsSection(
 @Composable
 private fun BackgroundTaskRowCard(
     task: BackgroundTaskItem,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onOpenArtifact: (() -> Unit)? = null,
+    onPreviewArtifact: (() -> Unit)? = null
 ) {
     val statusColor = when (task.status) {
         BackgroundTaskStatus.QUEUED -> ArcCyan
@@ -555,6 +686,23 @@ private fun BackgroundTaskRowCard(
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
+
+            if (task.status == BackgroundTaskStatus.COMPLETED && onOpenArtifact != null && onPreviewArtifact != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onPreviewArtifact,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("WebView Preview", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Button(
+                        onClick = onOpenArtifact,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Open Chrome", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
         }
     }
 }

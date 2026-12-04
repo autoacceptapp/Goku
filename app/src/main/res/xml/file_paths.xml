@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="mini_apps"
+        path="mini_apps/" />
+    <cache-path
+        name="goku_cache"
+        path="." />
+</paths>

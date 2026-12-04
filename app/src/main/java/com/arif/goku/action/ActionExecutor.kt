@@ -54,7 +54,10 @@ class ActionExecutor(
     private val powerTools: SystemPowerTools,
     private val focusShieldManager: FocusShieldManager? = null,
     private val memoryManager: MemoryManager? = null,
-    private val devManager: GokuDevManager? = null
+    private val devManager: GokuDevManager? = null,
+    private val onCameraLook: (suspend (isFront: Boolean, query: String) -> ActionExecutionResult)? = null,
+    private val onHighlightScreen: (suspend (query: String) -> ActionExecutionResult)? = null,
+    private val onBuildMiniApp: (suspend (prompt: String) -> ActionExecutionResult)? = null
 ) {
     private val appContext = context.applicationContext
 
@@ -82,6 +85,36 @@ class ActionExecutor(
             GokuActionType.SET_ALARM -> executeSetAlarm(action.target, action.text)
             GokuActionType.DEV_GITHUB_BUILD -> executeCheckGitHubBuild(action.target)
             GokuActionType.DEV_TERMUX_CMD -> executeTermuxCommand(action.text.ifBlank { action.target })
+            GokuActionType.CAMERA_LOOK -> {
+                val isFront = action.setting.equals("front", ignoreCase = true) ||
+                    action.target.contains("front", ignoreCase = true) ||
+                    action.target.contains("selfie", ignoreCase = true)
+                val query = action.text.ifBlank { action.target }.ifBlank { "Describe what you see" }
+                onCameraLook?.invoke(isFront, query) ?: ActionExecutionResult(
+                    success = false,
+                    engineUsed = ExecutionEngine.ANDROID_INTENT,
+                    spokenReplyHindi = "Camera Vision open karne ke liye dashboard view tayyar nahi hai.",
+                    logDetail = "No CameraVision delegate attached"
+                )
+            }
+            GokuActionType.HIGHLIGHT_SCREEN -> {
+                val query = action.text.ifBlank { action.target }.ifBlank { "Explain and highlight important controls" }
+                onHighlightScreen?.invoke(query) ?: ActionExecutionResult(
+                    success = false,
+                    engineUsed = ExecutionEngine.ACCESSIBILITY,
+                    spokenReplyHindi = "Screen Highlighter delegate attached nahi hai.",
+                    logDetail = "No ScreenHighlighter delegate attached"
+                )
+            }
+            GokuActionType.BUILD_MINI_APP -> {
+                val prompt = action.text.ifBlank { action.target }.ifBlank { "Simple mobile utility webpage" }
+                onBuildMiniApp?.invoke(prompt) ?: ActionExecutionResult(
+                    success = false,
+                    engineUsed = ExecutionEngine.ANDROID_INTENT,
+                    spokenReplyHindi = "Mini-App Builder delegate attached nahi hai.",
+                    logDetail = "No MiniAppBuilder delegate attached"
+                )
+            }
         }
     }
 

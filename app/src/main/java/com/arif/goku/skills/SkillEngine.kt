@@ -7,6 +7,8 @@ import com.arif.goku.action.ActionExecutor
 import com.arif.goku.action.GokuAction
 import com.arif.goku.action.GokuActionType
 import com.arif.goku.adb.LocalAdbManager
+import com.arif.goku.adb.VirtualDisplayController
+import com.arif.goku.adb.VirtualDisplaySession
 import com.arif.goku.brain.BrainRouter
 import com.arif.goku.data.db.SkillDao
 import com.arif.goku.data.db.SkillEntity
@@ -16,6 +18,8 @@ import com.arif.goku.data.db.SkillStepCodec
 import com.arif.goku.data.db.SkillStepType
 import com.arif.goku.pilot.PilotRunOutcome
 import com.arif.goku.pilot.UniversalAppPilot
+import com.arif.goku.system.LogcatDoctor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -45,20 +49,22 @@ data class SkillExecutionReport(
     val newlyLearned: Boolean = false,
     val durationMs: Long = 0L,
     val summaryHindi: String,
-    val failureReason: String = ""
+    val failureReason: String = "",
+    val usedVirtualDisplay: Boolean = false,
+    val virtualDisplayFallbackReason: String = ""
 )
 
 /**
- * Phase 7 Evolving & Self-Healing Skills Engine.
+ * Phase 7 & Phase 10 Evolving, Self-Healing & Virtual-Display Skills Engine.
  *
  * Capabilities:
  * - **Offline Execution:** Runs saved Room `SkillEntity` step pipelines (`ADB_SHELL`, `INTENT_URI`,
  *   `OPEN_APP`, `CLICK_TEXT`, `TYPE_TEXT`, `TAP_XY`, `SCROLL`, `WAIT`, `SPEAK`) at 0-cloud-cost.
- * - **Self-Learning:** When a workflow command has no saved Skill, asks `BrainRouter` (Gemini + Search)
- *   to synthesize a structured JSON Skill, executes it, and saves it to Room for offline reuse.
- * - **Self-Healing:** When a UI step breaks (e.g., app update renamed a button), falls back to
- *   `UniversalAppPilot` (with Screen Vision) to complete the goal, patches `stepsJson`, and saves the healed Skill.
- * - **Skill Evolution Score (0–100):** Updated after every run from reliability, speed, and execution mode.
+ * - **Headless Virtual Display Execution (Phase 10):** When Local ADB is connected and Virtual Display
+ *   is enabled, runs supported steps off-screen on a `VirtualDisplay`, releasing resources in `finally`,
+ *   with automatic fallback to foreground `ActionExecutor` / `UniversalAppPilot` on OEM block or ADB drop.
+ * - **Self-Learning & Self-Healing:** Synthesizes skills via `BrainRouter` and repairs broken UI steps
+ *   via `UniversalAppPilot` + Screen Vision.
  */
 class SkillEngine(
     private val context: Context,
@@ -67,7 +73,9 @@ class SkillEngine(
     private val adbManager: LocalAdbManager,
     private val brainRouter: BrainRouter,
     private val universalPilot: UniversalAppPilot,
-    private val onSpeakStep: (String) -> Unit = {}
+    private val onSpeakStep: (String) -> Unit = {},
+    private val virtualDisplayController: VirtualDisplayController? = null,
+    private val logcatDoctor: LogcatDoctor? = null
 ) {
     private val appContext = context.applicationContext
     private val cancelled = AtomicBoolean(false)
@@ -100,11 +108,16 @@ class SkillEngine(
     /**
      * Executes an existing Skill, updating its `evolutionScore` and triggering automatic
      * Self-Healing via `UniversalAppPilot` + Screen Vision if a UI step fails.
+     *
+     * When [runInVirtualDisplay] is true and Local ADB is connected, runs steps inside a headless
+     * `VirtualDisplay` session first and automatically falls back to foreground execution if the
+     * Virtual Display or Local ADB fails mid-run.
      */
     suspend fun runSkill(
         skill: SkillEntity,
         allowSelfHeal: Boolean = true,
-        allowVisionFallback: Boolean = true
+        allowVisionFallback: Boolean = true,
+        runInVirtualDisplay: Boolean = false
     ): SkillExecutionReport = withContext(Dispatchers.IO) {
         cancelled.set(false)
         val steps = skill.parsedSteps()
@@ -118,13 +131,66 @@ class SkillEngine(
         }
 
         val startMs = System.currentTimeMillis()
+        var virtualFallbackReason = ""
+
+        if (runInVirtualDisplay) {
+            val controller = virtualDisplayController
+            if (controller == null) {
+                virtualFallbackReason = "VirtualDisplayController attached nahi hai."
+            } else if (!adbManager.isConnected) {
+                virtualFallbackReason = "Local ADB disconnected hai — foreground mode par fallback."
+            } else {
+                _state.value = SkillEngineUiState(
+                    isRunning = true,
+                    activeSkillName = skill.name,
+                    currentStepIndex = 0,
+                    totalSteps = steps.size,
+                    isHealing = false,
+                    statusHindi = "'${skill.name}' Background Virtual Display par chala raha hoon…"
+                )
+
+                val vdOutcome = executeOnVirtualDisplaySession(
+                    controller = controller,
+                    skill = skill,
+                    steps = steps,
+                    startMs = startMs
+                )
+                if (vdOutcome.first != null) {
+                    return@withContext vdOutcome.first!!
+                }
+                virtualFallbackReason = vdOutcome.second
+            }
+
+            if (virtualFallbackReason.isNotBlank()) {
+                logcatDoctor?.recordDiagnosticWarning(
+                    contextLabel = "VirtualDisplay:${skill.name}",
+                    detail = virtualFallbackReason
+                )
+            }
+            if (cancelled.get()) {
+                _state.update { it.copy(isRunning = false, statusHindi = "Skill cancelled.") }
+                return@withContext SkillExecutionReport(
+                    skill = skill,
+                    success = false,
+                    durationMs = System.currentTimeMillis() - startMs,
+                    summaryHindi = "'${skill.name}' beech mein rok diya gaya.",
+                    failureReason = "Cancelled by user",
+                    virtualDisplayFallbackReason = virtualFallbackReason
+                )
+            }
+        }
+
         _state.value = SkillEngineUiState(
             isRunning = true,
             activeSkillName = skill.name,
             currentStepIndex = 0,
             totalSteps = steps.size,
             isHealing = false,
-            statusHindi = "'${skill.name}' (${skill.mode}) chala raha hoon…"
+            statusHindi = if (virtualFallbackReason.isNotBlank()) {
+                "'${skill.name}' foreground fallback par chala raha hoon…"
+            } else {
+                "'${skill.name}' (${skill.mode}) chala raha hoon…"
+            }
         )
 
         var failedIndex = -1
@@ -138,7 +204,8 @@ class SkillEngine(
                     success = false,
                     durationMs = System.currentTimeMillis() - startMs,
                     summaryHindi = "'${skill.name}' beech mein rok diya gaya.",
-                    failureReason = "Cancelled by user"
+                    failureReason = "Cancelled by user",
+                    virtualDisplayFallbackReason = virtualFallbackReason
                 )
             }
 
@@ -176,7 +243,8 @@ class SkillEngine(
                 skill = updated,
                 success = true,
                 durationMs = elapsed,
-                summaryHindi = "'${updated.name}' skill poora ho gaya (${updated.mode}, Score ${updated.evolutionScore}/100)."
+                summaryHindi = "'${updated.name}' skill poora ho gaya (${updated.mode}, Score ${updated.evolutionScore}/100).",
+                virtualDisplayFallbackReason = virtualFallbackReason
             )
         }
 
@@ -235,7 +303,8 @@ class SkillEngine(
                     success = true,
                     healed = true,
                     durationMs = elapsed,
-                    summaryHindi = "App UI badal gaya tha, par Goku ne '${patchedSkill.name}' skill ko Self-Heal karke patch kar diya! (Score ${patchedSkill.evolutionScore}/100)."
+                    summaryHindi = "App UI badal gaya tha, par Goku ne '${patchedSkill.name}' skill ko Self-Heal karke patch kar diya! (Score ${patchedSkill.evolutionScore}/100).",
+                    virtualDisplayFallbackReason = virtualFallbackReason
                 )
             }
         }
@@ -256,8 +325,149 @@ class SkillEngine(
             success = false,
             durationMs = elapsed,
             summaryHindi = "'${skill.name}' skill step ${failedIndex + 1} par fail hua: $failureDetail",
-            failureReason = failureDetail
+            failureReason = failureDetail,
+            virtualDisplayFallbackReason = virtualFallbackReason
         )
+    }
+
+    private suspend fun executeOnVirtualDisplaySession(
+        controller: VirtualDisplayController,
+        skill: SkillEntity,
+        steps: List<SkillStep>,
+        startMs: Long
+    ): Pair<SkillExecutionReport?, String> {
+        var stepFailureReason = ""
+        val sessionRes = controller.withVirtualDisplaySession { session ->
+            for ((index, step) in steps.withIndex()) {
+                if (cancelled.get()) {
+                    stepFailureReason = "Cancelled by user"
+                    return@withVirtualDisplaySession false
+                }
+                _state.update {
+                    it.copy(
+                        currentStepIndex = index + 1,
+                        statusHindi = "${skill.name} [Virtual #${session.displayId}]: Step ${index + 1}/${steps.size}"
+                    )
+                }
+                val stepResult = executeStepOnVirtualDisplay(controller, session, skill, step)
+                if (!stepResult.first) {
+                    stepFailureReason = stepResult.second
+                    return@withVirtualDisplaySession false
+                }
+                if (step.delayMs > 0L && index < steps.lastIndex) {
+                    delay(step.delayMs.coerceAtMost(4_000L))
+                }
+            }
+            true
+        }
+
+        if (sessionRes.isFailure) {
+            val err = sessionRes.exceptionOrNull()?.message ?: "VirtualDisplay session creation failed"
+            return null to "Virtual Display error ($err) — foreground fallback"
+        }
+        val completed = sessionRes.getOrNull() == true
+        if (!completed) {
+            return null to (stepFailureReason.ifBlank { "Virtual Display step failed — foreground fallback" })
+        }
+
+        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(120L)
+        val updated = recordRunStats(skill = skill, succeeded = true, runDurationMs = elapsed)
+        skillDao.updateSkill(updated)
+        _state.update {
+            it.copy(
+                isRunning = false,
+                statusHindi = "'${updated.name}' Background Virtual Display par poora hua (${elapsed}ms • Score ${updated.evolutionScore}/100)."
+            )
+        }
+        return SkillExecutionReport(
+            skill = updated,
+            success = true,
+            durationMs = elapsed,
+            usedVirtualDisplay = true,
+            summaryHindi = "'${updated.name}' skill Background Virtual Display par poora ho gaya (${updated.mode}, Score ${updated.evolutionScore}/100)."
+        ) to ""
+    }
+
+    private suspend fun executeStepOnVirtualDisplay(
+        controller: VirtualDisplayController,
+        session: VirtualDisplaySession,
+        skill: SkillEntity,
+        step: SkillStep
+    ): Pair<Boolean, String> {
+        return when (step.type) {
+            SkillStepType.ADB_SHELL -> {
+                val cmd = step.value.ifBlank { step.target }.trim()
+                if (cmd.isEmpty()) return false to "Empty ADB shell step"
+                val res = controller.runShell(session, cmd)
+                res.isSuccess to (res.getOrNull()?.take(120) ?: res.exceptionOrNull()?.message ?: "ADB display command failed")
+            }
+
+            SkillStepType.OPEN_APP -> {
+                val rawTarget = step.target.ifBlank { step.value }.trim()
+                val pkg = if (LocalAdbManager.PACKAGE_NAME_REGEX.matches(rawTarget) && rawTarget.contains(".")) {
+                    rawTarget
+                } else {
+                    skill.targetPackage.takeIf { LocalAdbManager.PACKAGE_NAME_REGEX.matches(it) && it.contains(".") }
+                        ?: return false to "Package name '$rawTarget' Virtual Display launch ke liye resolve nahi hua"
+                }
+                val res = controller.launchApp(session, pkg)
+                res.isSuccess to (res.getOrNull()?.take(120) ?: res.exceptionOrNull()?.message ?: "Virtual launch failed")
+            }
+
+            SkillStepType.TAP_XY -> {
+                val x = step.x ?: return false to "Missing X coordinate"
+                val y = step.y ?: return false to "Missing Y coordinate"
+                val res = controller.tap(session, x, y)
+                res.isSuccess to (res.getOrNull()?.take(120) ?: res.exceptionOrNull()?.message ?: "Virtual tap failed")
+            }
+
+            SkillStepType.TYPE_TEXT -> {
+                val res = controller.typeText(session, step.value)
+                res.isSuccess to (res.getOrNull()?.take(120) ?: res.exceptionOrNull()?.message ?: "Virtual text input failed")
+            }
+
+            SkillStepType.SCROLL -> {
+                val forward = !step.value.equals("up", ignoreCase = true) &&
+                    !step.target.equals("up", ignoreCase = true)
+                val x = session.width / 2
+                val y1 = if (forward) (session.height * 0.75f).toInt() else (session.height * 0.25f).toInt()
+                val y2 = if (forward) (session.height * 0.25f).toInt() else (session.height * 0.75f).toInt()
+                val res = controller.swipe(session, x, y1, x, y2)
+                res.isSuccess to (res.getOrNull()?.take(120) ?: res.exceptionOrNull()?.message ?: "Virtual swipe failed")
+            }
+
+            SkillStepType.INTENT_URI -> {
+                val uriStr = step.value.ifBlank { step.target }.trim()
+                if (uriStr.startsWith("https://", ignoreCase = true) ||
+                    uriStr.startsWith("http://", ignoreCase = true)
+                ) {
+                    val safeUri = uriStr.replace("'", "")
+                    val res = controller.runShell(
+                        session,
+                        "am start --display ${session.displayId} -a android.intent.action.VIEW -d $safeUri"
+                    )
+                    res.isSuccess to (res.getOrNull()?.take(120) ?: res.exceptionOrNull()?.message ?: "Virtual URI start failed")
+                } else {
+                    false to "Intent URI '$uriStr' requires foreground Android launcher fallback"
+                }
+            }
+
+            SkillStepType.CLICK_TEXT -> {
+                false to "CLICK_TEXT requires foreground Accessibility tree — falling back to foreground Pilot"
+            }
+
+            SkillStepType.WAIT -> {
+                val waitMs = step.value.toLongOrNull() ?: step.delayMs.coerceIn(200L, 10_000L)
+                delay(waitMs.coerceIn(100L, 10_000L))
+                true to "Waited ${waitMs}ms"
+            }
+
+            SkillStepType.SPEAK -> {
+                val msg = step.value.ifBlank { step.target }.trim()
+                if (msg.isNotBlank()) onSpeakStep(msg)
+                true to "Spoke message"
+            }
+        }
     }
 
     /**

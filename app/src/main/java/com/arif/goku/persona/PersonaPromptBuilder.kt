@@ -194,7 +194,34 @@ object PersonaPromptBuilder {
             GokuActionType.GLOBAL_NAV ->
                 if (isEnglish) "Navigating ${action.target.lowercase()}" else "screen navigate kar"
 
+            GokuActionType.CAMERA_LOOK ->
+                if (isEnglish) "Opening camera vision" else "camera vision chalu kar"
+
+            GokuActionType.HIGHLIGHT_SCREEN ->
+                if (isEnglish) "Highlighting key buttons on screen" else "screen ke important buttons highlight kar"
+
+            GokuActionType.BUILD_MINI_APP ->
+                if (isEnglish) "Building your mini web app" else "mini-app bana"
+
             else -> if (isEnglish) "Handling that task" else "kaam poora kar"
+        }
+    }
+
+    fun buildCameraVisionOfflineMessage(persona: PersonaEntity?): String {
+        val p = sanitizePersona(persona)
+        val callName = p.userCallName
+        return when (p.id) {
+            PersonaPresets.PRESET_ULTRON_ID ->
+                "$callName, external optical link is offline. Camera vision requires an active network connection and Gemini API key."
+            PersonaPresets.PRESET_MAYA_ID ->
+                "$callName, abhi internet off hai. Camera vision ke liye online connection ya Gemini API key chahiye."
+            PersonaPresets.PRESET_DESI_DOST_ID ->
+                "Arre $callName, abhi internet off hai ya API key missing hai—camera vision ke liye online connection chahiye."
+            else -> if (p.languageStyle.equals("English", ignoreCase = true)) {
+                "$callName, camera vision is offline right now. Please connect to the internet and add a Gemini API key."
+            } else {
+                "$callName, abhi internet off hai, camera vision ke liye online connection ya vision model chahiye."
+            }
         }
     }
 

@@ -1,20 +1,30 @@
 package com.arif.goku.brain
 
+import com.arif.goku.accessibility.UiBoundsNode
 import com.arif.goku.action.GokuAction
 import com.arif.goku.action.GokuActionType
+import com.arif.goku.builder.MiniAppBuilderEngine
 import com.arif.goku.data.db.MemoryManager
 import com.arif.goku.data.db.PersonaEntity
 import com.arif.goku.data.db.PersonaManager
 import com.arif.goku.data.db.PersonaPresets
+import com.arif.goku.overlay.ScreenHighlightBox
 import com.arif.goku.persona.PersonaPromptBuilder
 import com.arif.goku.system.FocusShieldManager
+import com.arif.goku.vision.CameraVisionEngine
 import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
 
 enum class ActiveBrainTier(val badgeText: String) {
     ONLINE_GEMINI("ONLINE (Gemini)"),
     OFFLINE_LOCAL_AI("OFFLINE (Local AI)"),
     OFFLINE_REFLEX("OFFLINE (Reflex)")
 }
+
+data class ScreenHighlightPlan(
+    val boxes: List<ScreenHighlightBox>,
+    val summaryHindi: String
+)
 
 sealed class BrainRouteResult {
     /** Tier 1 (0ms offline reflex): executes immediately without cloud or LLM latency. */
@@ -247,6 +257,96 @@ class BrainRouter(
         )
     }
 
+    /**
+     * Phase 9: Analyzes a live CameraX JPEG frame in the active character persona's voice/style,
+     * failing gracefully offline with a character-styled message.
+     */
+    suspend fun analyzeCameraFrameWithPersona(
+        imageBytes: ByteArray,
+        userQuery: String,
+        isFrontCamera: Boolean
+    ): Result<String> {
+        val activePersona = resolveActivePersonaSafe()
+        if (geminiClient.checkBrainStatus() != BrainConnectionStatus.ONLINE) {
+            return Result.failure(
+                IllegalStateException(PersonaPromptBuilder.buildCameraVisionOfflineMessage(activePersona))
+            )
+        }
+        return when (
+            val res = geminiClient.analyzeCameraFrame(
+                imageBytes = imageBytes,
+                userQuery = userQuery,
+                isFrontCamera = isFrontCamera,
+                persona = activePersona
+            )
+        ) {
+            is GeminiReplyResult.Success -> Result.success(res.spokenText.ifBlank { res.text })
+            is GeminiReplyResult.Error -> {
+                if (res.isCancelled) {
+                    Result.failure(CancellationException("Camera vision stopped."))
+                } else {
+                    Result.failure(IllegalStateException(res.userMessage))
+                }
+            }
+        }
+    }
+
+    /**
+     * Phase 9: Picks up to 4 important visible UI controls (`ScreenHighlightBox`) and generates
+     * a crisp character-styled explanation, with a deterministic offline heuristic fallback.
+     */
+    suspend fun buildScreenHighlightPlan(
+        packageName: String,
+        nodes: List<UiBoundsNode>,
+        userQuery: String
+    ): ScreenHighlightPlan {
+        val activePersona = resolveActivePersonaSafe()
+        val heuristicBoxes = pickHeuristicHighlights(nodes, maxCount = 4)
+        if (nodes.isEmpty()) {
+            return ScreenHighlightPlan(
+                boxes = emptyList(),
+                summaryHindi = "${activePersona.userCallName}, is screen par highlight karne ke liye koi clear UI button nahi mila."
+            )
+        }
+
+        val indexedPrompt = buildString {
+            appendLine("Active App: ${packageName.ifBlank { "unknown" }}")
+            appendLine("User Question: ${userQuery.ifBlank { "Is screen ko samjhao aur important buttons highlight karo" }}")
+            appendLine("Indexed Visible UI Nodes:")
+            nodes.take(32).forEachIndexed { idx, node ->
+                val kind = when {
+                    node.isEditable -> "INPUT"
+                    node.isClickable -> "BUTTON"
+                    else -> "TEXT"
+                }
+                appendLine("[$idx] $kind \"${node.displayText}\"")
+            }
+            appendLine()
+            appendLine("Pick 1 to 4 MOST important controls for the user and explain the screen concisely in ${activePersona.languageStyle} as ${activePersona.name} calling user '${activePersona.userCallName}'.")
+            append("Reply strictly in JSON: {\"summary\":\"...\",\"picks\":[{\"index\":0,\"label\":\"Short Label\"}]}")
+        }
+
+        val aiText = askMultimodalOrLocal(
+            prompt = indexedPrompt,
+            imageBytes = null,
+            systemInstruction = "You pick up to 4 key UI element indices and output ONLY valid JSON {\"summary\":\"...\",\"picks\":[{\"index\":0,\"label\":\"...\"}]}. No markdown.",
+            includeGoogleSearchTool = false
+        ).getOrNull()
+
+        val parsed = parseHighlightPlanJson(aiText, nodes)
+        if (parsed != null && parsed.boxes.isNotEmpty()) {
+            return parsed
+        }
+
+        val labelsSummary = heuristicBoxes.joinToString(", ") { "${it.index}. ${it.label}" }
+        val fallbackSummary = if (activePersona.languageStyle.equals("English", ignoreCase = true)) {
+            "${activePersona.userCallName}, I highlighted ${heuristicBoxes.size} key controls on screen: $labelsSummary."
+        } else {
+            "${activePersona.userCallName}, maine screen ke ${heuristicBoxes.size} important options highlight kar diye hain: $labelsSummary."
+        }
+        return ScreenHighlightPlan(boxes = heuristicBoxes, summaryHindi = fallbackSummary)
+    }
+
     companion object {
         fun resolveTier(isOnlineWithKey: Boolean, hasLocalLlmModel: Boolean): ActiveBrainTier {
             return when {
@@ -273,6 +373,34 @@ class BrainRouter(
             }
             if (FocusShieldManager.isFocusOffCommand(trimmed)) {
                 return GokuAction(GokuActionType.FOCUS_MODE, enabled = false)
+            }
+
+            // Phase 9: Live Camera Vision & Object Finder
+            CameraVisionEngine.parseCameraLookCommand(trimmed)?.let { camReq ->
+                return GokuAction(
+                    type = GokuActionType.CAMERA_LOOK,
+                    target = camReq.query,
+                    text = camReq.query,
+                    setting = if (camReq.isFrontCamera) "front" else "back"
+                )
+            }
+
+            // Phase 9: Floating Screen Highlighter & Explainer
+            if (isHighlightScreenCommand(trimmed)) {
+                return GokuAction(
+                    type = GokuActionType.HIGHLIGHT_SCREEN,
+                    target = trimmed,
+                    text = trimmed
+                )
+            }
+
+            // Phase 9: Background Mini-App / HTML Builder
+            MiniAppBuilderEngine.parseBuildMiniAppCommand(trimmed)?.let { appPrompt ->
+                return GokuAction(
+                    type = GokuActionType.BUILD_MINI_APP,
+                    target = MiniAppBuilderEngine.inferTitle(appPrompt),
+                    text = appPrompt
+                )
             }
 
             // Goku Dev Mode — GitHub Actions Build Check
@@ -446,5 +574,99 @@ class BrainRouter(
             "^([a-zA-Z0-9 ._\\-]{2,35})\\s+(?:app\\s+)?(?:kholo|khol\\s+do|open\\s+karo|खोलो)$",
             RegexOption.IGNORE_CASE
         )
+
+        fun isHighlightScreenCommand(rawInput: String): Boolean {
+            val lower = rawInput.trim().lowercase()
+            if (lower.isEmpty()) return false
+            return lower.contains("highlight") ||
+                lower.contains("is screen ko samjha") ||
+                lower.contains("ye screen samjha") ||
+                lower.contains("yeh screen samjha") ||
+                lower.contains("important button") ||
+                lower.contains("screen ke button") ||
+                lower.contains("स्क्रीन समझाओ") ||
+                lower.contains("हाइलाइट")
+        }
+
+        fun pickHeuristicHighlights(
+            nodes: List<UiBoundsNode>,
+            maxCount: Int = 4
+        ): List<ScreenHighlightBox> {
+            val priorityKeywords = listOf(
+                "send", "submit", "save", "confirm", "next", "continue", "search",
+                "install", "update", "allow", "open", "login", "sign in", "buy",
+                "pay", "apply", "create", "add", "done", "ok", "start", "play"
+            )
+            val candidates = nodes
+                .filter { node ->
+                    val rect = node.bounds
+                    !rect.isEmpty && rect.width() >= 20 && rect.height() >= 20 &&
+                        (node.isClickable || node.isEditable || node.displayText != "Control")
+                }
+                .distinctBy { "${it.displayText.lowercase()}_${it.bounds.centerX() / 24}_${it.bounds.centerY() / 24}" }
+                .sortedByDescending { node ->
+                    var score = 0
+                    val labelLower = node.displayText.lowercase()
+                    if (node.isClickable) score += 40
+                    if (node.isEditable) score += 35
+                    if (priorityKeywords.any { labelLower.contains(it) }) score += 50
+                    if (node.displayText.length in 2..28) score += 20
+                    score
+                }
+                .take(maxCount.coerceIn(1, 4))
+
+            return candidates.mapIndexed { idx, node ->
+                ScreenHighlightBox(
+                    index = idx + 1,
+                    label = node.displayText.take(26),
+                    left = node.bounds.left,
+                    top = node.bounds.top,
+                    right = node.bounds.right,
+                    bottom = node.bounds.bottom
+                )
+            }
+        }
+
+        fun parseHighlightPlanJson(raw: String?, nodes: List<UiBoundsNode>): ScreenHighlightPlan? {
+            if (raw.isNullOrBlank()) return null
+            val trimmed = raw.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val start = trimmed.indexOf('{')
+            val end = trimmed.lastIndexOf('}')
+            if (start < 0 || end <= start) return null
+            return try {
+                val obj = JSONObject(trimmed.substring(start, end + 1))
+                val summary = obj.optString("summary").trim()
+                val arr = obj.optJSONArray("picks") ?: return null
+                val boxes = mutableListOf<ScreenHighlightBox>()
+                val usedIndices = mutableSetOf<Int>()
+                for (i in 0 until arr.length()) {
+                    if (boxes.size >= 4) break
+                    val item = arr.optJSONObject(i) ?: continue
+                    val idx = item.optInt("index", -1)
+                    if (idx in nodes.indices && usedIndices.add(idx)) {
+                        val node = nodes[idx]
+                        val label = item.optString("label").trim().ifBlank { node.displayText }.take(26)
+                        boxes.add(
+                            ScreenHighlightBox(
+                                index = boxes.size + 1,
+                                label = label,
+                                left = node.bounds.left,
+                                top = node.bounds.top,
+                                right = node.bounds.right,
+                                bottom = node.bounds.bottom
+                            )
+                        )
+                    }
+                }
+                if (boxes.isEmpty() || summary.isBlank()) null
+                else ScreenHighlightPlan(boxes = boxes, summaryHindi = summary)
+            } catch (_: Throwable) {
+                null
+            }
+        }
     }
 }

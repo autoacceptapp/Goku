@@ -24,7 +24,10 @@ enum class GokuActionType {
     ADJUST_VOLUME,
     SET_ALARM,
     DEV_GITHUB_BUILD,
-    DEV_TERMUX_CMD
+    DEV_TERMUX_CMD,
+    CAMERA_LOOK,
+    HIGHLIGHT_SCREEN,
+    BUILD_MINI_APP
 }
 
 data class GokuAction(
@@ -72,6 +75,9 @@ data class GokuAction(
         GokuActionType.SET_ALARM -> "Set alarm for ${target.ifBlank { "requested time" }}"
         GokuActionType.DEV_GITHUB_BUILD -> "Check GitHub Actions build (${target.ifBlank { "active repo" }})"
         GokuActionType.DEV_TERMUX_CMD -> "Run Termux command: $text"
+        GokuActionType.CAMERA_LOOK -> "Camera Vision (${if (setting.equals("front", true)) "Front" else "Back"}: ${target.ifBlank { "observe scene" }})"
+        GokuActionType.HIGHLIGHT_SCREEN -> "Highlight key screen elements"
+        GokuActionType.BUILD_MINI_APP -> "Build HTML Mini-App (${target.ifBlank { text.take(40) }})"
     }
 }
 

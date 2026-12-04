@@ -25,8 +25,10 @@ import com.arif.goku.data.db.SkillMode
 import com.arif.goku.data.db.SkillStep
 import com.arif.goku.data.db.SkillStepCodec
 import com.arif.goku.data.db.SkillStepType
+import com.arif.goku.skills.OtaSkillSyncEngine
 import com.arif.goku.skills.SkillEngine
 import com.example.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
@@ -34,7 +36,11 @@ import java.util.concurrent.TimeUnit
 data class DreamModeSummary(
     val optimizedSkillsCount: Int,
     val prebuiltHabitSkillsCount: Int,
-    val morningSummaryHindi: String
+    val morningSummaryHindi: String,
+    val otaImportedCount: Int = 0,
+    val otaUpdatedCount: Int = 0,
+    val otaRejectedCount: Int = 0,
+    val otaSyncSummary: String = ""
 )
 
 /**
@@ -63,15 +69,25 @@ class DreamModeWorker(
         val geminiClient = GeminiChatClient(applicationContext, securePrefs)
         val offlineLlm = OfflineLlmEngine(applicationContext)
         val brainRouter = BrainRouter(geminiClient, offlineLlm, memoryManager)
+        val otaSyncEngine = OtaSkillSyncEngine(
+            context = applicationContext,
+            skillDao = db.skillDao(),
+            securePrefs = securePrefs
+        )
 
         try {
             val summary = executeDreamCycle(
                 db = db,
-                brainRouter = brainRouter
+                brainRouter = brainRouter,
+                otaSyncEngine = otaSyncEngine,
+                autoOtaEnabled = securePrefs.isAutoOtaSkillSyncEnabled(),
+                otaFeedUrl = securePrefs.getOtaSkillsFeedUrl()
             )
             securePrefs.saveLastDreamReport(summary.morningSummaryHindi)
             postMorningDreamNotification(applicationContext, summary.morningSummaryHindi)
             Result.success()
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             securePrefs.saveLastDreamReport("Dream Mode partial run: ${e.message ?: "unknown error"}")
             Result.retry()
@@ -88,15 +104,36 @@ class DreamModeWorker(
         /**
          * Core dream-cycle algorithm extracted so both `DreamModeWorker` and unit tests can run it cleanly.
          */
+        @JvmOverloads
         suspend fun executeDreamCycle(
             db: GokuDatabase,
-            brainRouter: BrainRouter
+            brainRouter: BrainRouter,
+            otaSyncEngine: OtaSkillSyncEngine? = null,
+            autoOtaEnabled: Boolean = false,
+            otaFeedUrl: String = ""
         ): DreamModeSummary {
             val skillDao = db.skillDao()
             val habitDao = db.habitDao()
 
             var optimizedCount = 0
             var prebuiltCount = 0
+            var otaImportedCount = 0
+            var otaUpdatedCount = 0
+            var otaRejectedCount = 0
+            var otaSummary = ""
+
+            // 0. Phase 10: Overnight Auto-OTA Skill Pack Sync (if enabled & HTTPS URL configured)
+            if (autoOtaEnabled && otaSyncEngine != null && otaFeedUrl.isNotBlank()) {
+                val otaRes = otaSyncEngine.syncFromUrl(otaFeedUrl)
+                otaRes.onSuccess { report ->
+                    otaImportedCount = report.importedCount
+                    otaUpdatedCount = report.updatedCount
+                    otaRejectedCount = report.rejectedUnsafeCount
+                    otaSummary = report.summaryHindi
+                }.onFailure { err ->
+                    otaSummary = "Overnight OTA sync skipped: ${err.message ?: "network error"}"
+                }
+            }
 
             // 1. Optimize failed or low-evolutionScore UI_TAP skills into INTENT / ADB_FAST
             val candidates = skillDao.getCandidatesForOptimization(maxScore = 75, limit = 5)
@@ -138,12 +175,19 @@ class DreamModeWorker(
                 append("Good Morning! Dream Mode complete: ")
                 append("$optimizedCount skills optimize kiye gaye")
                 append(" aur $prebuiltCount frequent habits ke liye naye offline skills tayyar kiye gaye.")
+                if (otaSummary.isNotBlank()) {
+                    append(" $otaSummary")
+                }
             }
 
             return DreamModeSummary(
                 optimizedSkillsCount = optimizedCount,
                 prebuiltHabitSkillsCount = prebuiltCount,
-                morningSummaryHindi = morningHindi
+                morningSummaryHindi = morningHindi,
+                otaImportedCount = otaImportedCount,
+                otaUpdatedCount = otaUpdatedCount,
+                otaRejectedCount = otaRejectedCount,
+                otaSyncSummary = otaSummary
             )
         }
 

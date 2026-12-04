@@ -13,9 +13,11 @@ import com.arif.goku.adb.LocalAdbManager
 import com.arif.goku.brain.BrainRouter
 import com.arif.goku.brain.GeminiChatClient
 import com.arif.goku.brain.OfflineLlmEngine
+import com.arif.goku.builder.MiniAppBuilderEngine
 import com.arif.goku.data.SecurePrefs
 import com.arif.goku.data.db.GokuDatabase
 import com.arif.goku.data.db.MemoryManager
+import com.arif.goku.data.db.PersonaManager
 import com.arif.goku.dev.GokuDevManager
 import com.arif.goku.overlay.OverlayBridge
 import com.example.R
@@ -40,7 +42,8 @@ enum class BackgroundTaskType(val label: String) {
     WEB_RESEARCH("Web Research"),
     GITHUB_BUILD("GitHub Build"),
     FILE_CLEANUP("File Cleanup"),
-    PRICE_LOOKUP("Price Lookup")
+    PRICE_LOOKUP("Price Lookup"),
+    BUILD_MINI_APP("Mini-App Builder")
 }
 
 enum class BackgroundTaskStatus {
@@ -58,6 +61,7 @@ data class BackgroundTaskItem(
     val status: BackgroundTaskStatus = BackgroundTaskStatus.QUEUED,
     val progressPercent: Int = 0,
     val summaryHindi: String = "Queued…",
+    val artifactPath: String? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis()
 )
@@ -90,11 +94,18 @@ class GokuBackgroundWorker(
         val devManager = GokuDevManager(applicationContext, securePrefs, adbManager)
         val db = GokuDatabase.getInstance(applicationContext)
         val memoryManager = MemoryManager(db.memoryDao(), db.chatHistoryDao())
+        val personaManager = PersonaManager(db.personaDao(), securePrefs)
         val geminiClient = GeminiChatClient(applicationContext, securePrefs)
         val offlineEngine = OfflineLlmEngine(applicationContext)
-        val brainRouter = BrainRouter(geminiClient, offlineEngine, memoryManager)
+        val brainRouter = BrainRouter(geminiClient, offlineEngine, memoryManager, personaManager)
 
-        val executor = DefaultBackgroundTaskExecutor(applicationContext, brainRouter, devManager)
+        val executor = DefaultBackgroundTaskExecutor(
+            appContext = applicationContext,
+            brainRouter = brainRouter,
+            devManager = devManager,
+            miniAppBuilder = MiniAppBuilderEngine(applicationContext, brainRouter),
+            personaManager = personaManager
+        )
         val outcome = executor.execute(type, query) { _, _ -> }
 
         return outcome.fold(
@@ -193,12 +204,20 @@ class BackgroundTaskQueue(
             }
 
             val completedItem = result.fold(
-                onSuccess = { summary ->
+                onSuccess = { rawSummary ->
+                    val artifactSeparatorIdx = rawSummary.indexOf("|ARTIFACT|")
+                    val (cleanSummary, artifactPath) = if (artifactSeparatorIdx >= 0) {
+                        rawSummary.substring(0, artifactSeparatorIdx).trim() to
+                            rawSummary.substring(artifactSeparatorIdx + "|ARTIFACT|".length).trim().ifBlank { null }
+                    } else {
+                        rawSummary to null
+                    }
                     updateTask(item.id) {
                         it.copy(
                             status = BackgroundTaskStatus.COMPLETED,
                             progressPercent = 100,
-                            summaryHindi = summary
+                            summaryHindi = cleanSummary,
+                            artifactPath = artifactPath
                         )
                     }
                 },
@@ -318,11 +337,19 @@ class BackgroundTaskQueue(
             context: Context,
             brainRouter: BrainRouter,
             devManager: GokuDevManager,
-            scope: CoroutineScope
+            scope: CoroutineScope,
+            miniAppBuilder: MiniAppBuilderEngine? = null,
+            personaManager: PersonaManager? = null
         ): BackgroundTaskQueue {
             return BackgroundTaskQueue(
                 context = context.applicationContext,
-                executor = DefaultBackgroundTaskExecutor(context.applicationContext, brainRouter, devManager),
+                executor = DefaultBackgroundTaskExecutor(
+                    appContext = context.applicationContext,
+                    brainRouter = brainRouter,
+                    devManager = devManager,
+                    miniAppBuilder = miniAppBuilder,
+                    personaManager = personaManager
+                ),
                 scheduleWorkManager = true,
                 scope = scope
             )
@@ -337,6 +364,8 @@ class BackgroundTaskQueue(
                 return null
             }
             val type = when {
+                lower.contains("website") || lower.contains("webpage") || lower.contains("html") || lower.contains("mini app") ->
+                    BackgroundTaskType.BUILD_MINI_APP
                 lower.contains("github") || lower.contains("build") -> BackgroundTaskType.GITHUB_BUILD
                 lower.contains("clean") || lower.contains("cache") || lower.contains("file") -> BackgroundTaskType.FILE_CLEANUP
                 lower.contains("price") || lower.contains("rate") || lower.contains("daam") -> BackgroundTaskType.PRICE_LOOKUP
@@ -354,7 +383,9 @@ class BackgroundTaskQueue(
 class DefaultBackgroundTaskExecutor(
     private val appContext: Context,
     private val brainRouter: BrainRouter,
-    private val devManager: GokuDevManager
+    private val devManager: GokuDevManager,
+    private val miniAppBuilder: MiniAppBuilderEngine? = null,
+    private val personaManager: PersonaManager? = null
 ) : BackgroundTaskExecutor {
 
     override suspend fun execute(
@@ -402,6 +433,24 @@ class DefaultBackgroundTaskExecutor(
                 )
                 onProgress(90, "Research complete…")
                 res
+            }
+
+            BackgroundTaskType.BUILD_MINI_APP -> {
+                onProgress(35, "HTML/CSS/JS mini-app code likha ja raha hai…")
+                val builder = miniAppBuilder ?: MiniAppBuilderEngine(appContext, brainRouter)
+                val activePersona = try {
+                    personaManager?.getActivePersonaSafe()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+                val res = builder.buildAndSaveMiniApp(query, activePersona)
+                onProgress(92, "Mini-app file save ho rahi hai…")
+                res.map { built ->
+                    val modeTag = if (built.generatedByAi) "AI HTML5" else "Offline Template"
+                    "Mini-app '${built.title}' ($modeTag) ready hai: ${built.file.name}|ARTIFACT|${built.file.absolutePath}"
+                }
             }
         }
     }

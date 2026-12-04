@@ -51,6 +51,18 @@ data class UiNodeSnapshot(
     val isEditable: Boolean
 )
 
+data class UiBoundsNode(
+    val label: String,
+    val hint: String,
+    val bounds: Rect,
+    val isClickable: Boolean,
+    val isEditable: Boolean,
+    val viewId: String = ""
+) {
+    val displayText: String
+        get() = label.ifBlank { hint }.ifBlank { "Control" }
+}
+
 data class ScreenSummary(
     val packageName: String,
     val visibleTexts: List<String>,
@@ -356,6 +368,59 @@ class GokuAccessibilityService : AccessibilityService() {
                 }
             }
             return results
+        }
+
+        /**
+         * Phase 9: Returns the active package name plus visible UI nodes along with full screen
+         * `Rect` bounds so `GokuOverlayService` can draw non-touchable neon highlight boxes.
+         */
+        fun readVisibleUiNodesWithBounds(limit: Int = 45): Pair<String, List<UiBoundsNode>> {
+            return try {
+                val service = instanceRef.get()
+                    ?: return _currentForegroundPackage.value to emptyList()
+                val root = service.rootInActiveWindow
+                    ?: return _currentForegroundPackage.value to emptyList()
+
+                val pkgName = root.packageName?.toString().orEmpty()
+                    .ifBlank { _currentForegroundPackage.value }
+                val results = mutableListOf<UiBoundsNode>()
+                val queue = ArrayDeque<AccessibilityNodeInfo>()
+                queue.add(root)
+                var visited = 0
+
+                while (queue.isNotEmpty() && visited < MAX_TREE_NODES && results.size < limit) {
+                    val node = queue.removeFirst()
+                    visited++
+                    try {
+                        if (node.isVisibleToUser) {
+                            val label = extractNodeLabel(node).take(70)
+                            val hint = node.hintText?.toString()?.trim().orEmpty().take(50)
+                            val rect = Rect()
+                            node.getBoundsInScreen(rect)
+                            val validBox = !rect.isEmpty && rect.width() >= 18 && rect.height() >= 18
+                            if (validBox && (label.isNotBlank() || hint.isNotBlank() || node.isEditable || node.isClickable)) {
+                                results.add(
+                                    UiBoundsNode(
+                                        label = label,
+                                        hint = hint,
+                                        bounds = rect,
+                                        isClickable = node.isClickable,
+                                        isEditable = node.isEditable,
+                                        viewId = node.viewIdResourceName.orEmpty()
+                                    )
+                                )
+                            }
+                        }
+                        for (i in 0 until node.childCount) {
+                            node.getChild(i)?.let { queue.add(it) }
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+                pkgName to results
+            } catch (_: Throwable) {
+                _currentForegroundPackage.value to emptyList()
+            }
         }
 
         /**

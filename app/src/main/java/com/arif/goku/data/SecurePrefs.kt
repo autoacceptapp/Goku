@@ -49,7 +49,13 @@ data class GokuUserSettings(
     val backupGistId: String = "",
     val lastBackupSummary: String = "",
     // Phase 8 settings
-    val activePersonaId: String = SecurePrefs.DEFAULT_ACTIVE_PERSONA_ID
+    val activePersonaId: String = SecurePrefs.DEFAULT_ACTIVE_PERSONA_ID,
+    // Phase 10 settings (Virtual Display & Auto-OTA Skill Sync)
+    val virtualDisplayEnabled: Boolean = false,
+    val otaSkillsFeedUrl: String = "",
+    val autoOtaSkillSyncEnabled: Boolean = false,
+    val lastOtaSyncSummary: String = "",
+    val lastOtaSyncTimestampMs: Long = 0L
 )
 
 /**
@@ -372,6 +378,46 @@ class SecurePrefs(context: Context) {
         refreshSnapshot()
     }
 
+    // --- Phase 10 Preferences (Virtual Display Execution & Auto-OTA Skill Sync) ---
+
+    fun isVirtualDisplayEnabled(): Boolean =
+        prefs.getBoolean(KEY_VIRTUAL_DISPLAY_ENABLED, false)
+
+    fun setVirtualDisplayEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_VIRTUAL_DISPLAY_ENABLED, enabled).apply()
+        refreshSnapshot()
+    }
+
+    fun getOtaSkillsFeedUrl(): String =
+        prefs.getString(KEY_OTA_SKILLS_FEED_URL, "").orEmpty().trim()
+
+    fun saveOtaSkillsFeedUrl(url: String) {
+        prefs.edit().putString(KEY_OTA_SKILLS_FEED_URL, url.trim()).apply()
+        refreshSnapshot()
+    }
+
+    fun isAutoOtaSkillSyncEnabled(): Boolean =
+        prefs.getBoolean(KEY_AUTO_OTA_SKILL_SYNC_ENABLED, false)
+
+    fun setAutoOtaSkillSyncEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_OTA_SKILL_SYNC_ENABLED, enabled).apply()
+        refreshSnapshot()
+    }
+
+    fun getLastOtaSyncSummary(): String =
+        prefs.getString(KEY_LAST_OTA_SYNC_SUMMARY, "").orEmpty()
+
+    fun getLastOtaSyncTimestampMs(): Long =
+        prefs.getLong(KEY_LAST_OTA_SYNC_TIMESTAMP, 0L)
+
+    fun saveLastOtaSyncReport(summary: String, timestampMs: Long = System.currentTimeMillis()) {
+        prefs.edit()
+            .putString(KEY_LAST_OTA_SYNC_SUMMARY, summary.trim())
+            .putLong(KEY_LAST_OTA_SYNC_TIMESTAMP, timestampMs)
+            .apply()
+        refreshSnapshot()
+    }
+
     private fun refreshSnapshot() {
         _settingsFlow.value = readSnapshot()
     }
@@ -414,7 +460,12 @@ class SecurePrefs(context: Context) {
             lastDreamTimestampMs = getLastDreamTimestampMs(),
             backupGistId = getBackupGistId(),
             lastBackupSummary = getLastBackupSummary(),
-            activePersonaId = getActivePersonaId()
+            activePersonaId = getActivePersonaId(),
+            virtualDisplayEnabled = isVirtualDisplayEnabled(),
+            otaSkillsFeedUrl = getOtaSkillsFeedUrl(),
+            autoOtaSkillSyncEnabled = isAutoOtaSkillSyncEnabled(),
+            lastOtaSyncSummary = getLastOtaSyncSummary(),
+            lastOtaSyncTimestampMs = getLastOtaSyncTimestampMs()
         )
     }
 
@@ -451,6 +502,11 @@ class SecurePrefs(context: Context) {
         private const val KEY_BACKUP_GIST_ID = "phase7_backup_gist_id"
         private const val KEY_LAST_BACKUP_SUMMARY = "phase7_last_backup_summary"
         private const val KEY_ACTIVE_PERSONA_ID = "phase8_active_persona_id"
+        private const val KEY_VIRTUAL_DISPLAY_ENABLED = "phase10_virtual_display_enabled"
+        private const val KEY_OTA_SKILLS_FEED_URL = "phase10_ota_skills_feed_url"
+        private const val KEY_AUTO_OTA_SKILL_SYNC_ENABLED = "phase10_auto_ota_skill_sync_enabled"
+        private const val KEY_LAST_OTA_SYNC_SUMMARY = "phase10_last_ota_sync_summary"
+        private const val KEY_LAST_OTA_SYNC_TIMESTAMP = "phase10_last_ota_sync_timestamp"
 
         const val DEFAULT_ACTIVE_PERSONA_ID = "preset_jarvis"
         const val DEFAULT_SMART_CALL_DELAY_SECONDS = 30

@@ -155,6 +155,43 @@ class ScreenMistakeBlocker(
             "com.samsung.android.packageinstaller"
         )
 
+        private val SENSITIVE_PACKAGE_KEYWORDS = listOf(
+            "phonepe", "paytm", "paisa", "bhim", "npci", "upi",
+            "bank", "hdfc", "icici", "sbi", "axis", "kotak", "yono", "imobile",
+            "dreamplug", "cred", "mobikwik", "freecharge", "razorpay",
+            "keepass", "bitwarden", "1password", "lastpass", "dashlane",
+            "authenticator", "authy", "autofill", "keyguard"
+        )
+
+        private val SENSITIVE_SCREEN_TEXT_KEYWORDS = listOf(
+            "enter upi pin", "upi pin", "atm pin", "mpin", "tpin",
+            "enter password", "master password", "cvv", "card number",
+            "debit card", "credit card", "net banking", "netbanking",
+            "secret recovery phrase", "seed phrase"
+        )
+
+        /**
+         * Phase 9 Privacy Guard: returns true when the foreground app or visible screen text
+         * belongs to a banking, UPI, payment, or password-manager app that must NOT be captured
+         * or analyzed for Screen Highlighting / Vision.
+         */
+        fun isSensitiveAppOrScreen(
+            packageName: String,
+            visibleTexts: List<String> = emptyList()
+        ): Boolean {
+            val pkgLower = packageName.trim().lowercase()
+            if (pkgLower.isNotEmpty() && SENSITIVE_PACKAGE_KEYWORDS.any { pkgLower.contains(it) }) {
+                return true
+            }
+            if (visibleTexts.isNotEmpty()) {
+                val combined = visibleTexts.joinToString(" ").lowercase()
+                if (SENSITIVE_SCREEN_TEXT_KEYWORDS.any { combined.contains(it) }) {
+                    return true
+                }
+            }
+            return false
+        }
+
         fun isHighRiskLabel(label: String): Boolean {
             val lower = label.trim().lowercase()
             if (lower.isEmpty()) return false
@@ -256,6 +293,14 @@ class ScreenCoPilot(
         allowVisionFallback: Boolean = true
     ): Result<String> {
         val summary = GokuAccessibilityService.readScreenSummary()
+        val pkg = summary?.packageName.orEmpty().ifBlank {
+            GokuAccessibilityService.currentForegroundPackage.value
+        }
+        if (ScreenMistakeBlocker.isSensitiveAppOrScreen(pkg, summary?.visibleTexts.orEmpty())) {
+            return Result.failure(
+                SecurityException("Privacy Shield: Banking, UPI, ya Password app ki screen capture/analyze nahi ki ja sakti.")
+            )
+        }
         val uiText = summary?.toCompactPromptText().orEmpty()
         val needsVision = uiText.length < 40 || summary?.visibleTexts.orEmpty().size < 2
 

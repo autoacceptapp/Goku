@@ -423,6 +423,109 @@ class LocalAdbManager(
     }
 
     /**
+     * Executes a shell command scoped to a virtual display ID via Local ADB.
+     * Supports injecting `--display <displayId>` for `am start` or `-d <displayId>` for `input`.
+     */
+    suspend fun runShellCommandOnDisplay(displayId: Int, cmd: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            if (displayId <= 0) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Invalid virtual displayId: $displayId")
+                )
+            }
+            val cleaned = cmd.trim()
+            if (cleaned.isEmpty()) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Display shell command cannot be empty.")
+                )
+            }
+            val formatted = formatCommandForDisplay(displayId, cleaned)
+            executeShellCommand(formatted)
+        }
+
+    /**
+     * Launches an app package on the target virtual display using `am start --display <displayId>`.
+     */
+    suspend fun launchAppOnVirtualDisplay(packageName: String, displayId: Int): Result<String> =
+        withContext(Dispatchers.IO) {
+            if (displayId <= 0) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Invalid virtual displayId: $displayId")
+                )
+            }
+            val pkg = packageName.trim()
+            if (!PACKAGE_NAME_REGEX.matches(pkg)) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Invalid Android package name: $packageName")
+                )
+            }
+            val resolvedComponent = runCatching {
+                appContext.packageManager.getLaunchIntentForPackage(pkg)
+                    ?.component
+                    ?.flattenToShortString()
+            }.getOrNull()
+
+            val primaryCmd = buildLaunchOnDisplayCommand(pkg, displayId, resolvedComponent)
+            val primaryRes = executeShellCommand(primaryCmd)
+            if (primaryRes.isSuccess || resolvedComponent == null) {
+                return@withContext primaryRes
+            }
+            // Fallback to generic launcher intent on displayId if explicit component activity shifted
+            val fallbackCmd = buildLaunchOnDisplayCommand(pkg, displayId, resolvedComponent = null)
+            executeShellCommand(fallbackCmd)
+        }
+
+    /**
+     * Dispatches a touch tap event to a specific display ID (`input -d <displayId> tap <x> <y>`).
+     */
+    suspend fun inputTapOnDisplay(displayId: Int, x: Int, y: Int): Result<String> =
+        withContext(Dispatchers.IO) {
+            if (displayId <= 0) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Invalid virtual displayId: $displayId")
+                )
+            }
+            executeShellCommand(buildTapOnDisplayCommand(displayId, x, y))
+        }
+
+    /**
+     * Dispatches sanitized ASCII text input to a specific display ID (`input -d <displayId> text ...`).
+     */
+    suspend fun inputTextOnDisplay(displayId: Int, text: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            if (displayId <= 0) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Invalid virtual displayId: $displayId")
+                )
+            }
+            val cmd = buildTextOnDisplayCommand(displayId, text)
+                ?: return@withContext Result.failure(
+                    IllegalArgumentException("Text is empty after safe ADB sanitization.")
+                )
+            executeShellCommand(cmd)
+        }
+
+    /**
+     * Dispatches a swipe/scroll gesture to a specific display ID (`input -d <displayId> swipe ...`).
+     */
+    suspend fun inputSwipeOnDisplay(
+        displayId: Int,
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        durationMs: Int = 280
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (displayId <= 0) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Invalid virtual displayId: $displayId")
+            )
+        }
+        val cmd = buildSwipeOnDisplayCommand(displayId, x1, y1, x2, y2, durationMs)
+        executeShellCommand(cmd)
+    }
+
+    /**
      * Automatically grants `WRITE_SECURE_SETTINGS`, `DUMP`, and `PACKAGE_USAGE_STATS`
      * to `com.arif.goku` over local ADB once connected.
      */
@@ -484,6 +587,7 @@ class LocalAdbManager(
         private const val SERVICE_ADB_TLS_PAIRING = "_adb-tls-pairing._tcp."
         private val PAIR_CODE_REGEX = Regex("^\\d{6}$")
         val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9._]+$")
+        private val SAFE_COMPONENT_REGEX = Regex("^[a-zA-Z0-9._/$]+$")
 
         private val FORBIDDEN_SHELL_PATTERNS = listOf(
             Regex("\\brm\\s+-[rf]+\\s+/"),
@@ -493,5 +597,61 @@ class LocalAdbManager(
             Regex("\\bfactory_reset\\b"),
             Regex("\\bformat\\s+data\\b")
         )
+
+        fun formatCommandForDisplay(displayId: Int, cmd: String): String {
+            val trimmed = cmd.trim()
+            if (displayId <= 0 || trimmed.isEmpty()) return trimmed
+            val lower = trimmed.lowercase()
+            return when {
+                lower.startsWith("am start ") && !lower.contains("--display") -> {
+                    "am start --display $displayId " + trimmed.substring("am start ".length).trimStart()
+                }
+                lower.startsWith("input ") && !Regex("\\s-d\\s+\\d+").containsMatchIn(lower) -> {
+                    "input -d $displayId " + trimmed.substring("input ".length).trimStart()
+                }
+                else -> trimmed
+            }
+        }
+
+        fun buildLaunchOnDisplayCommand(
+            packageName: String,
+            displayId: Int,
+            resolvedComponent: String? = null
+        ): String {
+            val pkg = packageName.trim()
+            val comp = resolvedComponent?.trim()?.takeIf { SAFE_COMPONENT_REGEX.matches(it) }
+            return if (comp != null) {
+                "am start --display $displayId -n $comp"
+            } else {
+                "am start --display $displayId -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $pkg"
+            }
+        }
+
+        fun buildTapOnDisplayCommand(displayId: Int, x: Int, y: Int): String {
+            val safeX = x.coerceAtLeast(0)
+            val safeY = y.coerceAtLeast(0)
+            return "input -d $displayId tap $safeX $safeY"
+        }
+
+        fun buildTextOnDisplayCommand(displayId: Int, text: String): String? {
+            val safeEscaped = text
+                .replace(Regex("[^a-zA-Z0-9@._+\\-?!, ]"), "")
+                .trim()
+                .replace(" ", "%s")
+            if (safeEscaped.isEmpty()) return null
+            return "input -d $displayId text $safeEscaped"
+        }
+
+        fun buildSwipeOnDisplayCommand(
+            displayId: Int,
+            x1: Int,
+            y1: Int,
+            x2: Int,
+            y2: Int,
+            durationMs: Int = 280
+        ): String {
+            val clampedDuration = durationMs.coerceIn(50, 2000)
+            return "input -d $displayId swipe ${x1.coerceAtLeast(0)} ${y1.coerceAtLeast(0)} ${x2.coerceAtLeast(0)} ${y2.coerceAtLeast(0)} $clampedDuration"
+        }
     }
 }

@@ -1,6 +1,7 @@
 package com.arif.goku.system
 
 import android.content.Context
+import android.util.Log
 import com.arif.goku.accessibility.GokuAccessibilityService
 import com.arif.goku.adb.LocalAdbManager
 import com.arif.goku.brain.BrainRouter
@@ -56,6 +57,17 @@ class LogcatDoctor(
 
     private val _isDiagnosing = MutableStateFlow(false)
     val isDiagnosing: StateFlow<Boolean> = _isDiagnosing.asStateFlow()
+
+    private val _recentWarnings = MutableStateFlow<List<String>>(emptyList())
+    val recentWarnings: StateFlow<List<String>> = _recentWarnings.asStateFlow()
+
+    fun recordDiagnosticWarning(contextLabel: String, detail: String) {
+        val cleaned = detail.trim()
+        if (cleaned.isEmpty()) return
+        val entry = "[$contextLabel] $cleaned"
+        runCatching { Log.w("GokuLogcatDoctor", entry) }
+        _recentWarnings.value = (listOf(entry) + _recentWarnings.value).take(20)
+    }
 
     fun recordSuccess(actionKey: String) {
         consecutiveFailures.remove(actionKey.lowercase(Locale.US))
